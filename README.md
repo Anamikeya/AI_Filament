@@ -39,8 +39,8 @@ The best colour was picked from eight levels a channel, against this very pictur
 The last line is the baker's own error; much of it is noise, the reference's included. The rest of the baked picture's error
 is what the bake cannot know: the balls block part of the light, and the bake is made without them.
 
-Not measured: anything on a phone, or Filament's own GPU time. The lab's GPU timers do not see Filament's context; the
-CPU time of "Filament" includes waiting for its GPU work.
+Not measured: anything on a phone, or Filament's own GPU time. Filament draws in its own OpenGL context, so the
+lab's GPU time for it cannot be relied on, and its CPU time includes waiting for the GPU.
 
 Limits: boxes only, not turned; Lambert surfaces, no reflections; moving things cast no shadow in the baked light. A new
 sun direction, sky colour, wall colour or moved box needs a new bake, which runs in the background.

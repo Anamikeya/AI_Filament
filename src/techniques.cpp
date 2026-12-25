@@ -60,7 +60,7 @@ public:
 			worker_.join();
 			if (!error_.empty()) {
 				error_shown_ = error_;
-				failed_ = working_on_; // Not again until something changes.
+				failed_ = working_on_; // Not again by itself; "Bake now" still tries.
 			} else if (result_.finished && baked_->fingerprint != wanted) {
 				baked_ = std::move(result_);
 				boxes_ = working_boxes_;
@@ -76,13 +76,10 @@ public:
 		if (!stale_) {
 			stop(); // Changed and changed back: what is being baked is no longer wanted.
 		}
-		if (failed_ != wanted) {
-			error_shown_.clear();
-		}
 		// Once whatever is being changed has held still for a few frames.
 		still_ = wanted == last_wanted_ ? still_ + 1 : 0;
 		last_wanted_ = wanted;
-		if (stale_ && failed_ != wanted && (asked_ || (automatic && still_ > 15)) && !(worker_.joinable() && working_on_ == wanted)) {
+		if (stale_ && (asked_ || (automatic && still_ > 15 && failed_ != wanted)) && !(worker_.joinable() && working_on_ == wanted)) {
 			stop();
 			working_on_ = wanted;
 			working_boxes_ = room.boxes.size();
@@ -116,14 +113,14 @@ public:
 		}
 		if (worker_.joinable()) {
 			ImGui::ProgressBar(progress_);
-		} else if (!error_shown_.empty()) {
+		} else if (stale_ && failed_ == last_wanted_ && !error_shown_.empty()) {
 			rimgui::text_warning(("The bake failed: " + error_shown_).c_str());
 		} else if (stale_) {
 			rimgui::text_warning("The baked light is of the room as it was.");
 		}
 		if (baked_) {
 			const bake::Lightmap &m = baked_->lightmap;
-			ImGui::TextDisabled("Lightmap %d x %d, two layers; %d probes; %.1f million rays in %.2f s", m.width, m.height, int(baked_->probes.probes.size()),
+			ImGui::TextWrapped("Lightmap %d x %d, two layers; %d probes; %.1f million rays in %.2f s", m.width, m.height, int(baked_->probes.probes.size()),
 				double(baked_->rays) / 1e6, baked_->seconds);
 		}
 	}
@@ -409,6 +406,9 @@ void add_techniques(Lab &lab, int argc, char **argv)
 			vec3 level;
 			const int n = std::sscanf(argv[++i], "%f,%f,%f", &level.x, &level.y, &level.z);
 			if (n == 1 || n == 3) {
+				for (float *c : {&level.x, &level.y, &level.z}) {
+					*c = std::clamp(*c, 0.0f, 10.0f);
+				}
 				set([&options, level = n == 1 ? vec3{level.x, level.x, level.x} : level] { options.ambient_level = level; });
 			}
 		} else if (arg == "--samples" && more) {
