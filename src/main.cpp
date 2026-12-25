@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string_view>
 
 int main(int argc, char **argv)
@@ -18,7 +19,20 @@ int main(int argc, char **argv)
 	config.shader_folders = {RIMGUI_SHADERS, "shaders"};
 	// --no-balls: only what stands still, to test the lightmap on its own.
 	const bool balls = std::none_of(argv + 1, argv + argc, [](const char *arg) { return std::string_view(arg) == "--no-balls"; });
-	config.make_scene = [balls](rimgui::rt::Scene &scene) { aif::make_room(scene, balls); };
+	// --sun-elevation degrees: the sun's height, in place of the room's own (over 90: past the zenith). For measuring, with
+	// --no-settings: a height saved by an earlier run is loaded after this and replaces it.
+	float elevation = -1;
+	for (int i = 1; i + 1 < argc; ++i) {
+		if (std::string_view(argv[i]) == "--sun-elevation") {
+			elevation = std::clamp(float(std::atof(argv[i + 1])), 0.0f, 180.0f);
+		}
+	}
+	config.make_scene = [balls, elevation](rimgui::rt::Scene &scene) {
+		aif::make_room(scene, balls);
+		if (elevation >= 0) {
+			scene.sun.elevation_degrees = elevation;
+		}
+	};
 	// --look x,y,z,x,y,z: from where to where the camera looks, in place of the usual view.
 	rimgui::rt::vec3 eye, at;
 	bool look = false;

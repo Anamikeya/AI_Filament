@@ -30,8 +30,10 @@ struct LightGrid {
 	bool fits(std::size_t limit) const { return std::size_t(nx) <= limit && std::size_t(ny) * 3 <= limit && std::size_t(nz) <= limit; }
 };
 
-// Makes ProbeGrid::fitted. `lit`: which texels hold light of their own. False when cancelled.
-bool make_pixel_grid(const Room &, const Options &, const Lightmap &, const std::vector<char> &lit, ProbeGrid &, int threads, const std::atomic<bool> *cancel);
+// Makes ProbeGrid::fitted from the lightmap's and the probes' two layers. `lit`: which texels hold light of their own.
+// `sun_only`: the sky's fit is not worked out (and what `fitted` holds of the sky is not to be used). False when cancelled.
+bool make_pixel_grid(const Room &, const Options &, const Lightmap &, const std::vector<char> &lit, ProbeGrid &, int threads, const std::atomic<bool> *cancel,
+	bool sun_only = false);
 // Both layers added up for one sun and sky.
 LightGrid light_grid(const ProbeGrid &, vec3 sun, float sky_strength);
 // What a pixel at a point on a surface gets, irradiance / pi: materials/grid.mat does the same.

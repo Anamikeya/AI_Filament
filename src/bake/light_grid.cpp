@@ -298,14 +298,16 @@ private:
 } // namespace
 
 bool make_pixel_grid(const Room &room, const Options &options, const Lightmap &map, const std::vector<char> &lit, ProbeGrid &grid, int threads,
-	const std::atomic<bool> *cancel)
+	const std::atomic<bool> *cancel, bool sun_only)
 {
 	grid.off_surface = std::max(options.grid_off_surface, 0.0f) * grid.spacing;
 	grid.fitted = grid.probes;
 	fill_invalid(grid, grid.fitted);
 	if (options.grid_fit && std::min({grid.nx, grid.ny, grid.nz}) >= 2) {
 		Fit fit(room, options, map, lit, grid, threads);
-		fit.solve(0, cancel);
+		if (!sun_only) {
+			fit.solve(0, cancel);
+		}
 		fit.solve(1, cancel);
 	}
 	return !(cancel && cancel->load());

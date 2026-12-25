@@ -9,6 +9,7 @@
 
 using namespace aif::bake;
 using rimgui::rt::normalize;
+using rimgui::rt::pi;
 
 namespace {
 
@@ -299,6 +300,81 @@ void packing_case()
 	check(good, "charts overlap or leave the map");
 }
 
+// Baked for a day: at a height that was baked the layers are those of a bake for that sun alone; between two heights they
+// lie between; and the sun's height is no part of the fingerprint, while the arc's azimuth is.
+void day_case()
+{
+	Room room;
+	room.boxes = {{{-2, -0.2f, -2}, {2, 0, 2}, {0.6f, 0.5f, 0.4f}}, {{-2, 0, -2.2f}, {2, 2, -2}, {0.7f, 0.7f, 0.7f}}, {{-0.5f, 0, -0.5f}, {0.5f, 1, 0.5f}, {0.3f, 0.6f, 0.3f}}};
+	Options day = quick();
+	day.samples = 64;
+	day.probe_samples = 256;
+	day.probe_spacing = 0.5f;
+	Options once = day;
+	day.sun_steps = 5; // The horizons, 45, 90 and 135 degrees.
+	const float azimuth = 0.6f;
+	room.sun_direction = sun_at(azimuth, pi / 4);
+	Baked whole = bake(room, day);
+	check(whole.finished && whole.sun_angles.size() == 5 && whole.lightmap.sun_steps.size() == 5 && whole.probes.fitted_sun_steps.size() == 5, "five heights are kept");
+	check(whole.sun_version == 1 && !set_sun(whole, room.sun_direction), "made for the room's sun, and not again for the same");
+	room.sun_direction = sun_at(whole.sun_azimuth, whole.sun_angles[1]);
+	const Baked alone = bake(room, once);
+	check(alone.sun_angles.empty() && alone.lightmap.sun_steps.empty(), "one direction keeps no steps");
+	check(set_sun(whole, room.sun_direction), "the sun moved");
+	// How far two layers are apart, as a part of the second.
+	const auto apart = [](const std::vector<vec3> &a, const std::vector<vec3> &b) {
+		double squares = 0, light = 0;
+		for (std::size_t i = 0; i < a.size(); ++i) {
+			squares += double(dot(a[i] - b[i], a[i] - b[i]));
+			light += double(dot(b[i], b[i]));
+		}
+		return light > 0 ? float(std::sqrt(squares / light)) : 1.0f;
+	};
+	const auto fitted_sun = [](const Baked &b) {
+		std::vector<vec3> out;
+		for (const Probe &p : b.probes.fitted) {
+			out.insert(out.end(), p.sun.begin(), p.sun.begin() + 4);
+		}
+		return out;
+	};
+	const float lightmap_off = apart(whole.lightmap.sun, alone.lightmap.sun), fit_off = apart(fitted_sun(whole), fitted_sun(alone));
+	std::printf("at a baked height: the lightmap's sun layer off by %.5f, the fitted grid's by %.5f\n", double(lightmap_off), double(fit_off));
+	check(lightmap_off < 0.01f, "the lightmap's sun layer is the one baked for that sun");
+	check(fit_off < 0.02f, "and so is the grid's");
+	check(fingerprint(room, day) == whole.fingerprint, "the sun's height is no part of a day's fingerprint");
+	check(fingerprint(room, once) != fingerprint(room, day), "the steps are");
+	// Half way between two heights: half of each.
+	Room between = room;
+	between.sun_direction = sun_at(whole.sun_azimuth, (whole.sun_angles[1] + whole.sun_angles[2]) / 2);
+	check(set_sun(whole, between.sun_direction) && whole.sun_version == 3, "moved again");
+	std::vector<vec3> half(whole.lightmap.sun.size());
+	for (std::size_t i = 0; i < half.size(); ++i) {
+		half[i] = (whole.lightmap.sun_steps[1][i] + whole.lightmap.sun_steps[2][i]) * 0.5f;
+	}
+	check(apart(whole.lightmap.sun, half) < 1e-4f, "between two heights the layer is between them");
+	const Baked true_between = bake(between, once);
+	const float blend_off = apart(whole.lightmap.sun, true_between.lightmap.sun), nearest_off = apart(whole.lightmap.sun_steps[1], true_between.lightmap.sun);
+	std::printf("half way between heights 45 degrees apart: off by %.3f of the light; the nearer height alone by %.3f\n", double(blend_off), double(nearest_off));
+	check(blend_off < nearest_off, "blending is nearer the truth than the nearest height");
+	// Below the horizon the nearer end is taken; another azimuth is another arc.
+	check(std::fabs(sun_angle(azimuth, {std::cos(azimuth), -0.2f, std::sin(azimuth)})) < 1e-6f, "set below the horizon");
+	Room turned = room;
+	turned.sun_direction = sun_at(azimuth + 0.3f, pi / 4);
+	check(fingerprint(turned, day) != whole.fingerprint, "another azimuth needs a new bake");
+	// Straight overhead the direction does not tell the arc: the room does.
+	Room named = room, overhead = room;
+	named.sun_arc = overhead.sun_arc = whole.sun_azimuth;
+	overhead.sun_direction = {0, 1, 0};
+	check(fingerprint(named, day) == whole.fingerprint && fingerprint(overhead, day) == whole.fingerprint, "a sun overhead is on the room's arc");
+	// A cancelled bake has no layers to make the sun's of.
+	const std::atomic<bool> cancel = true;
+	Baked cancelled = bake(room, day, &cancel);
+	check(!cancelled.finished && !set_sun(cancelled, between.sun_direction), "a cancelled bake is left alone");
+	Room opposite = room;
+	opposite.sun_direction = sun_at(whole.sun_azimuth + pi, pi / 4);
+	check(fingerprint(opposite, day) == whole.fingerprint, "the opposite azimuth is the same arc");
+}
+
 // The same answer on one thread and on many, and a new fingerprint for a changed room.
 void repeatable_case()
 {
@@ -348,7 +424,7 @@ int main(int argc, char **argv)
 		const char *name;
 		void (*run)();
 	} cases[]{{"open_sky", open_sky_case}, {"furnace", furnace_case}, {"closed_box", closed_box_case}, {"sun_bounce", sun_bounce_case},
-		{"harmonics", harmonics_case}, {"probe_leak", probe_leak_case}, {"light_grid", light_grid_case}, {"light_grid_sun", light_grid_sun_case}, {"stitch", stitch_case}, {"packing", packing_case}, {"repeatable", repeatable_case}};
+		{"harmonics", harmonics_case}, {"probe_leak", probe_leak_case}, {"light_grid", light_grid_case}, {"light_grid_sun", light_grid_sun_case}, {"stitch", stitch_case}, {"day", day_case}, {"packing", packing_case}, {"repeatable", repeatable_case}};
 	int ran = 0;
 	for (const auto &c : cases) {
 		if (argc < 2 || std::string(argv[1]) == c.name) {

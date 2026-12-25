@@ -118,6 +118,35 @@ void run()
 			++failures;
 		}
 	}
+	// Baked for a day: when the sun moves along its arc, the lightmap's and the grid's textures are filled anew and both
+	// show the new light. The boxes stand on ground here, which is what the sun's light bounces off.
+	{
+		SceneView day = many_boxes(4, 0);
+		day.room.boxes.push_back({{-8, -0.6f, -8}, {8, -0.1f, 8}, {0.7f, 0.7f, 0.7f}});
+		day.sun = {12, 12, 12};
+		bake::Options steps = quick;
+		steps.texels_per_metre = 4;
+		steps.samples = 64;
+		steps.probe_samples = 256;
+		steps.probe_spacing = 0.5f;
+		steps.sun_steps = 5;
+		bake::Baked day_baked = bake::bake(day.room, steps);
+		DrawOptions no_sun;
+		no_sun.sun = false;
+		float lightmap[2], grid[2];
+		for (int i = 0; i < 2; ++i) {
+			day.room.sun_direction = bake::sun_at(day_baked.sun_azimuth, i == 0 ? 0.3f : 1.4f);
+			bake::set_sun(day_baked, day.room.sun_direction);
+			lightmap[i] = t.draw(256, 200, day, day_baked, Lighting::Baked, "the lightmap, through a day", no_sun);
+			grid[i] = t.draw(256, 200, day, day_baked, Lighting::Grid, "the grid, through a day", no_sun);
+		}
+		std::printf("a low sun and a high one: the lightmap's middle %.4f and %.4f, the grid's %.4f and %.4f\n", double(lightmap[0]), double(lightmap[1]), double(grid[0]),
+			double(grid[1]));
+		if (!(lightmap[1] > lightmap[0] * 1.1f && std::fabs(grid[0] / lightmap[0] - 1) < 0.15f && std::fabs(grid[1] / lightmap[1] - 1) < 0.15f)) {
+			std::printf("FAILED: the baked light does not follow the sun along its arc\n");
+			++failures;
+		}
+	}
 	// Each size takes about 50 MB in Filament. A hundred that were kept would take 5 GB.
 	const int before = free_memory_mb();
 	for (int i = 0; i < 100; ++i) {

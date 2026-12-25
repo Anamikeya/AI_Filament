@@ -97,6 +97,7 @@ public:
 			});
 		}
 		asked_ = false;
+		bake::set_sun(*baked_, room.sun_direction); // Baked for a day: the layers for where the sun is now.
 		return *baked_;
 	}
 
@@ -107,6 +108,8 @@ public:
 		ImGui::Checkbox("Smooth out noise", &options.smooth);
 		ImGui::SliderInt("Bounces", &options.bounces, 0, 16, "%d", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat("Probe spacing", &options.probe_spacing, 0.25f, 3, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderInt("Sun heights baked", &options.sun_steps, 1, bake::max_sun_steps, "%d", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("1: baked for where the sun is; moving it needs a new bake. More: baked for that many heights of the sun from one horizon over the zenith to the other, and its elevation can then change freely.");
 		ImGui::Checkbox("Bake when something changes", &automatic);
 		if (rimgui::button("Bake now", rimgui::Tone::Accent, stale_ && !worker_.joinable(), "Bake the room as it is now")) {
 			asked_ = true;
@@ -120,7 +123,7 @@ public:
 		}
 		if (baked_) {
 			const bake::Lightmap &m = baked_->lightmap;
-			ImGui::TextWrapped("Lightmap %d x %d, two layers; %d probes; %.1f million rays in %.2f s", m.width, m.height, int(baked_->probes.probes.size()),
+			ImGui::TextWrapped("Lightmap %d x %d, %d layers; %d probes; %.1f million rays in %.2f s", m.width, m.height, 2 + int(m.sun_steps.size()), int(baked_->probes.probes.size()),
 				double(baked_->rays) / 1e6, baked_->seconds);
 		}
 	}
@@ -162,6 +165,7 @@ struct Shared {
 		s.value("ambient_level", options.ambient_level);
 		s.value("ball_shadows", options.ball_shadows);
 		s.value("grid_fit", baker.options.grid_fit);
+		s.value("sun_steps", baker.options.sun_steps);
 		s.value("grid_off_surface", baker.options.grid_off_surface);
 		s.value("smooth", baker.options.smooth);
 		s.value("texels_per_metre", baker.options.texels_per_metre);
@@ -437,6 +441,8 @@ void add_techniques(Lab &lab, int argc, char **argv)
 			set([&bake, x = std::clamp(float(std::atof(argv[++i])), 0.0f, 0.5f)] { bake.grid_off_surface = x; });
 		} else if (arg == "--no-ball-shadows") {
 			set([&options] { options.ball_shadows = false; });
+		} else if (arg == "--sun-steps" && more) {
+			set([&bake, n = std::clamp(std::atoi(argv[++i]), 1, bake::max_sun_steps)] { bake.sun_steps = n; });
 		} else if (arg == "--no-fit") {
 			set([&bake] { bake.grid_fit = false; });
 		} else if (arg == "--probe-shift" && more) {

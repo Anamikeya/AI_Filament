@@ -60,6 +60,9 @@ SceneView view_of(const Scene &scene)
 {
 	SceneView out;
 	out.room.sun_direction = scene.sun.direction();
+	Sun level = scene.sun; // The arc the sun is on, which its direction no longer tells when it is straight overhead.
+	level.elevation_degrees = 0;
+	out.room.sun_arc = bake::sun_azimuth(level.direction());
 	out.room.sky = {scene.sun.sky, scene.sun.horizon, scene.sun.ground};
 	out.sun = scene.sun.color * scene.sun.intensity;
 	out.sky_strength = scene.sun.ambient;

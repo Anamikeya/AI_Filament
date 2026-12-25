@@ -143,6 +143,7 @@ struct FilamentRoom::Impl {
 	filament::Texture *grid_light = nullptr;
 	bake::LightGrid grid; // Its numbers only.
 	std::size_t grid_bake = 0;
+	int grid_sun_version = 0, built_sun_version = 0; // Of the bake's sun layers (bake::set_sun).
 	vec3 grid_sun;
 	float grid_sky = 0;
 	filament::IndirectLight *ambient = nullptr;
@@ -307,7 +308,7 @@ struct FilamentRoom::Impl {
 	void build_grid(const SceneView &scene, const bake::Baked &baked)
 	{
 		const bool same_bake = grid_light && grid_bake == baked.fingerprint;
-		if (same_bake && length(grid_sun - scene.sun) == 0 && grid_sky == scene.sky_strength) {
+		if (same_bake && grid_sun_version == baked.sun_version && length(grid_sun - scene.sun) == 0 && grid_sky == scene.sky_strength) {
 			return;
 		}
 		using filament::Texture;
@@ -336,6 +337,7 @@ struct FilamentRoom::Impl {
 		grid_light->setImage(*engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny * 3), std::uint32_t(grid.nz),
 			hand_over<Texture::PixelBufferDescriptor>(std::move(light), Texture::Format::RGBA, Texture::Type::HALF));
 		grid_bake = baked.fingerprint;
+		grid_sun_version = baked.sun_version;
 		grid_sun = scene.sun;
 		grid_sky = scene.sky_strength;
 	}
@@ -368,12 +370,42 @@ struct FilamentRoom::Impl {
 		built = false;
 	}
 
+	// One of the lightmap's OpenGL textures, as Filament's.
+	filament::Texture *imported(GLuint id)
+	{
+		return filament::Texture::Builder()
+			.width(std::uint32_t(lightmap_width))
+			.height(std::uint32_t(lightmap_height))
+			.levels(1)
+			.format(filament::Texture::InternalFormat::R11F_G11F_B10F)
+			.usage(filament::Texture::Usage::SAMPLEABLE)
+			.import(std::intptr_t(id))
+			.build(*engine);
+	}
+
 	void build_boxes(const SceneView &scene, const bake::Baked &baked)
 	{
 		const auto same = [](const bake::Box &a, const bake::Box &b) {
 			return length(a.lo - b.lo) == 0 && length(a.hi - b.hi) == 0;
 		};
 		if (built && built_bake == baked.fingerprint && std::equal(built_boxes.begin(), built_boxes.end(), scene.room.boxes.begin(), scene.room.boxes.end(), same)) {
+			if (built_sun_version != baked.sun_version && lightmap_ids[1]) {
+				// The sun has moved along its baked arc: the same texture, filled anew.
+				glBindTexture(GL_TEXTURE_2D, lightmap_ids[1]);
+				glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, lightmap_width, lightmap_height, GL_RGB, GL_FLOAT, baked.lightmap.sun.data());
+				glBindTexture(GL_TEXTURE_2D, 0);
+				glFinish();
+				// Filament draws in a context of its own, which need not see the change before it binds the texture again:
+				// it is handed over anew.
+				destroy(lightmaps[1]);
+				lightmaps[1] = imported(lightmap_ids[1]);
+				const filament::TextureSampler linear(filament::TextureSampler::MinFilter::LINEAR, filament::TextureSampler::MagFilter::LINEAR);
+				for (const Drawn &d : variants[std::size_t(Lighting::Baked)].boxes) {
+					d.material->setParameter("lightmapSun", lightmaps[1], linear);
+				}
+				built_sun_version = baked.sun_version;
+			}
 			return;
 		}
 		clear_boxes();
@@ -408,20 +440,14 @@ struct FilamentRoom::Impl {
 		lightmap_ids[1] = float_texture(lightmap_width, lightmap_height, baked.lightmap.sun);
 		glFinish(); // So the pixels are there when Filament's context looks.
 		for (int i = 0; i < 2; ++i) {
-			lightmaps[i] = filament::Texture::Builder()
-							   .width(std::uint32_t(lightmap_width))
-							   .height(std::uint32_t(lightmap_height))
-							   .levels(1)
-							   .format(filament::Texture::InternalFormat::R11F_G11F_B10F)
-							   .usage(filament::Texture::Usage::SAMPLEABLE)
-							   .import(std::intptr_t(lightmap_ids[i]))
-							   .build(*engine);
+			lightmaps[i] = imported(lightmap_ids[i]);
 		}
 		for (const std::size_t k : {std::size_t(Lighting::Baked), std::size_t(Lighting::OneLight)}) {
 			add_boxes(k, boxes, k == std::size_t(Lighting::Baked) ? baked_material : ambient_material);
 		}
 		built_boxes = boxes;
 		built_bake = baked.fingerprint;
+		built_sun_version = baked.sun_version;
 		built = true;
 	}
 

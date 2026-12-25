@@ -58,7 +58,29 @@ Not measured: anything on a phone, or Filament's own GPU time. Filament draws in
 lab's GPU time for it cannot be relied on, and its CPU time includes waiting for the GPU.
 
 Limits: boxes only, not turned; Lambert surfaces, no reflections; only balls dim the baked light, and only roughly. A new
-sun direction, sky colour, wall colour or moved box needs a new bake, which runs in the background.
+sun direction (unless baked for a day, below), sky colour, wall colour or moved box needs a new bake, which runs in the
+background.
+
+## A sun that moves
+
+A bake holds the sun's bounced light for one direction of the sun, so a day that passes would need a bake for every moment.
+Baked for a day (`--sun-steps <n>`, "Sun heights baked", up to 16) it holds that layer for n heights of the sun along its
+arc, from one horizon over the zenith to the other, and the layer for any height between is made from the two nearest
+(`bake::set_sun`). The sun's elevation can then change freely; only another azimuth needs a new bake.
+
+- **Cost of the bake:** every path serves all heights, and only the rays towards the sun are a height's own: 16 heights
+  take 2.5 times as long as one (18.6 s against 7.3 s for the whole run here).
+- **Cost when the sun moves:** two layers are added up on the processor and the same textures are filled anew, the grid's
+  (280 KB here) and the lightmap's sun layer. Nothing changes in what a pixel does.
+- **Memory:** one sun layer a height is kept beside what is drawn: for the grid 140 KB a height here.
+- **How close it is** (RMS error against the reference path traced for that sun, light grid; a bake for that sun alone in
+  brackets): at 60 and 120 degrees, which 16 heights hold, 0.018 (0.018); at 34 degrees 0.024 (0.021); at 30 degrees, half
+  way between two heights, 0.037 (0.029); at 15 degrees 0.052 (0.050). With 9 heights: 0.041 at 34 degrees, 0.019 at 60.
+  What the blend gets wrong is the bounce of a sunlit patch that moves across the floor: half of the patch before and half
+  of the patch after is not the patch between.
+- A low sun is drawn worse by every baked technique here (0.05 at 15 degrees, a bake for that sun included); the day bake
+  adds nothing to that. Why has not been looked into.
+- **Not done:** the phone app and the cooked room still hold one sun; a turning arc through the year; night.
 
 ## The light grid
 
@@ -114,6 +136,7 @@ sizes and rebuilds.
 
 Switches for scripted pictures, besides the lab's own (`--technique`, `--compare`, `--save-view`, `--frames`, `--hidden`,
 ...): `--samples <n>`, `--probe-spacing <m>`, `--no-smooth`, `--bounced-only`, `--ambient-level <x>` or `<r>,<g>,<b>`, `--no-balls`,
+`--sun-steps <n>` (bake for a day), `--sun-elevation <degrees>` (with `--no-settings`),
 `--no-fit` and `--off-surface <cells>` (the light grid), `--no-ball-shadows`, `--probe-shift <x>,<y>,<z>` (the grid moved by parts of its spacing),
 `--look <x>,<y>,<z>,<x>,<y>,<z>` (the camera: from where, towards where).
 

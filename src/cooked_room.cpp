@@ -146,6 +146,7 @@ CookedRoom cook(const RoomLayout &layout, const bake::Options &options)
 	const float degree = rimgui::rt::pi / 180;
 	const float a = layout.sun_azimuth_degrees * degree, e = layout.sun_elevation_degrees * degree;
 	out.room.sun_direction = rimgui::rt::normalize({std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)});
+	out.room.sun_arc = bake::sun_azimuth({std::sin(a), 0, std::cos(a)});
 	out.sun = layout.sun_colour * layout.sun_intensity;
 	out.sky_strength = layout.sky_strength;
 	out.target = layout.target;

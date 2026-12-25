@@ -22,6 +22,9 @@ namespace {
 
 constexpr float surface_offset = 1e-3f; // Rays start this far off a surface, in metres.
 
+using Suns = std::vector<vec3>;                 // Towards the sun, for each of its places baked.
+using Layers = std::vector<std::vector<vec3> *>; // Of a lightmap.
+
 // PCG32 (O'Neill 2014), one stream a texel, so the result does not depend on which thread got it.
 struct Random {
 	std::uint64_t state = 0, increment = 1;
@@ -112,11 +115,13 @@ vec3 cosine_direction(vec3 n, float r1, float r2)
 }
 
 struct Light {
-	vec3 sky{0, 0, 0}, sun{0, 0, 0};
+	vec3 sky{0, 0, 0};
+	std::array<vec3, max_sun_steps> sun{}; // One for each place of the sun.
 };
 
-// The radiance arriving at a point along `d`, by layer.
-Light incoming(const Room &room, vec3 o, vec3 d, int bounces, Random &random, std::uint64_t &rays)
+// The radiance arriving at a point along `d`, by layer. One path serves every place of the sun: only the rays towards
+// the sun are its own.
+Light incoming(const Room &room, const Suns &suns, vec3 o, vec3 d, int bounces, Random &random, std::uint64_t &rays)
 {
 	Light out;
 	vec3 throughput{1, 1, 1};
@@ -132,11 +137,13 @@ Light incoming(const Room &room, vec3 o, vec3 d, int bounces, Random &random, st
 		}
 		throughput = throughput * room.boxes[std::size_t(hit.box)].albedo;
 		o = o + d * hit.t + hit.normal * surface_offset;
-		const float to_sun = dot(hit.normal, room.sun_direction);
-		if (to_sun > 0) {
-			++rays;
-			if (!room.blocked(o, room.sun_direction)) {
-				out.sun += throughput * (to_sun / pi);
+		for (std::size_t s = 0; s < suns.size(); ++s) {
+			const float to_sun = dot(hit.normal, suns[s]);
+			if (to_sun > 0) {
+				++rays;
+				if (!room.blocked(o, suns[s])) {
+					out.sun[s] += throughput * (to_sun / pi);
+				}
 			}
 		}
 		const float r1 = random.unit();
@@ -255,9 +262,10 @@ void smooth_noise(const Lightmap &map, const Chart &c, const std::vector<char> &
 }
 
 // Texels under other boxes take the average of their lit neighbours, ring by ring, so filtering does not pull in black.
-void fill_hidden(Lightmap &map, const Chart &c, std::vector<char> &lit)
+void fill_hidden(const Lightmap &map, const Chart &c, std::vector<char> &lit, const Layers &layers)
 {
 	const auto at = [&](int x, int y) { return std::size_t(c.y + y) * std::size_t(map.width) + std::size_t(c.x + x); };
+	std::vector<vec3> sum(layers.size());
 	for (bool again = true; again;) {
 		again = false;
 		std::vector<std::size_t> filled;
@@ -268,21 +276,23 @@ void fill_hidden(Lightmap &map, const Chart &c, std::vector<char> &lit)
 					continue;
 				}
 				hidden = true;
-				vec3 sky, sun;
+				std::fill(sum.begin(), sum.end(), vec3{});
 				int n = 0;
 				for (int dy = -1; dy <= 1; ++dy) {
 					for (int dx = -1; dx <= 1; ++dx) {
 						const int nx = x + dx, ny = y + dy;
 						if (nx >= 0 && ny >= 0 && nx < c.width && ny < c.height && lit[at(nx, ny)]) {
-							sky += map.sky[at(nx, ny)];
-							sun += map.sun[at(nx, ny)];
+							for (std::size_t l = 0; l < layers.size(); ++l) {
+								sum[l] += (*layers[l])[at(nx, ny)];
+							}
 							++n;
 						}
 					}
 				}
 				if (n > 0) {
-					map.sky[at(x, y)] = sky * (1.0f / float(n));
-					map.sun[at(x, y)] = sun * (1.0f / float(n));
+					for (std::size_t l = 0; l < layers.size(); ++l) {
+						(*layers[l])[at(x, y)] = sum[l] * (1.0f / float(n));
+					}
 					filled.push_back(at(x, y));
 				}
 			}
@@ -295,15 +305,16 @@ void fill_hidden(Lightmap &map, const Chart &c, std::vector<char> &lit)
 }
 
 // The border repeats the edge.
-void repeat_edges(Lightmap &map, const Chart &c)
+void repeat_edges(const Lightmap &map, const Chart &c, const Layers &layers)
 {
 	const auto at = [&](int x, int y) { return std::size_t(c.y + y) * std::size_t(map.width) + std::size_t(c.x + x); };
 	for (int y = -1; y <= c.height; ++y) {
 		for (int x = -1; x <= c.width; ++x) {
 			if (x < 0 || y < 0 || x == c.width || y == c.height) {
 				const std::size_t from = at(std::clamp(x, 0, c.width - 1), std::clamp(y, 0, c.height - 1));
-				map.sky[at(x, y)] = map.sky[from];
-				map.sun[at(x, y)] = map.sun[from];
+				for (std::vector<vec3> *layer : layers) {
+					(*layer)[at(x, y)] = (*layer)[from];
+				}
 			}
 		}
 	}
@@ -312,9 +323,12 @@ void repeat_edges(Lightmap &map, const Chart &c)
 // Where the faces of two boxes lie in one plane and touch, as the parts of a wall round a window do, their charts were baked
 // and smoothed apart, and a line shows between them. Each texel on a chart's edge takes the mean of itself and of the other
 // chart at the same place.
-void stitch(Lightmap &map, const Room &room)
+void stitch(const Lightmap &map, const Room &room, const Layers &layers)
 {
-	const std::vector<vec3> sky = map.sky, sun = map.sun;
+	std::vector<std::vector<vec3>> before;
+	for (const std::vector<vec3> *layer : layers) {
+		before.push_back(*layer);
+	}
 	for (const Chart &a : map.charts) {
 		const Face mine = face_of(room.boxes[std::size_t(a.box)], a.face);
 		for (const Chart &b : map.charts) {
@@ -339,8 +353,9 @@ void stitch(Lightmap &map, const Room &room)
 						return (at(0, 0) * (1 - tx) + at(1, 0) * tx) * (1 - ty) + (at(0, 1) * (1 - tx) + at(1, 1) * tx) * ty;
 					};
 					const std::size_t texel = std::size_t(a.y + y) * std::size_t(map.width) + std::size_t(a.x + x);
-					map.sky[texel] = (sky[texel] + theirs(sky)) * 0.5f;
-					map.sun[texel] = (sun[texel] + theirs(sun)) * 0.5f;
+					for (std::size_t l = 0; l < layers.size(); ++l) {
+						(*layers[l])[texel] = (before[l][texel] + theirs(before[l])) * 0.5f;
+					}
 				}
 			}
 		}
@@ -505,6 +520,74 @@ Harmonics open_sky(const Sky &sky)
 	return out;
 }
 
+namespace {
+
+float arc_of(const Room &room)
+{
+	return room.sun_arc >= 0 ? room.sun_arc : sun_azimuth(room.sun_direction);
+}
+
+} // namespace
+
+float sun_azimuth(vec3 direction)
+{
+	if (std::fabs(direction.x) + std::fabs(direction.z) < 1e-6f) {
+		return 0; // Straight up is on every arc.
+	}
+	// In hundredths of a degree, so that the same arc always gives the same number, and within half a turn.
+	long steps = std::lround(std::atan2(direction.z, direction.x) * (18000 / pi));
+	steps = ((steps % 18000) + 18000) % 18000;
+	return float(steps) * (pi / 18000);
+}
+
+vec3 sun_at(float azimuth, float angle)
+{
+	return {std::cos(azimuth) * std::cos(angle), std::sin(angle), std::sin(azimuth) * std::cos(angle)};
+}
+
+float sun_angle(float azimuth, vec3 direction)
+{
+	const float along = direction.x * std::cos(azimuth) + direction.z * std::sin(azimuth);
+	if (direction.y <= 0) {
+		return along >= 0 ? 0 : pi; // Below the horizon: the nearer end.
+	}
+	return std::atan2(direction.y, along);
+}
+
+bool set_sun(Baked &baked, vec3 direction)
+{
+	const std::vector<float> &angles = baked.sun_angles;
+	const ProbeGrid &whole = baked.probes;
+	// A cancelled bake has the heights and not all of the layers.
+	if (angles.size() < 2 || baked.lightmap.sun_steps.size() != angles.size() || whole.sun_steps.size() != angles.size() ||
+		whole.fitted_sun_steps.size() != angles.size() || whole.fitted.size() != whole.probes.size()) {
+		return false;
+	}
+	if (baked.sun_version > 0 && length(direction - baked.sun_direction) == 0) {
+		return false;
+	}
+	const float angle = std::clamp(sun_angle(baked.sun_azimuth, direction), angles.front(), angles.back());
+	std::size_t from = 0;
+	while (from + 2 < angles.size() && angles[from + 1] <= angle) {
+		++from;
+	}
+	const float t = (angle - angles[from]) / (angles[from + 1] - angles[from]);
+	Lightmap &map = baked.lightmap;
+	for (std::size_t i = 0; i < map.sun.size(); ++i) {
+		map.sun[i] = map.sun_steps[from][i] * (1 - t) + map.sun_steps[from + 1][i] * t;
+	}
+	ProbeGrid &grid = baked.probes;
+	for (std::size_t i = 0; i < grid.probes.size(); ++i) {
+		for (std::size_t k = 0; k < 9; ++k) {
+			grid.probes[i].sun[k] = grid.sun_steps[from][i][k] * (1 - t) + grid.sun_steps[from + 1][i][k] * t;
+			grid.fitted[i].sun[k] = grid.fitted_sun_steps[from][i][k] * (1 - t) + grid.fitted_sun_steps[from + 1][i][k] * t;
+		}
+	}
+	baked.sun_direction = direction;
+	++baked.sun_version;
+	return true;
+}
+
 std::size_t fingerprint(const Room &room, const Options &options)
 {
 	std::uint64_t h = 1469598103934665603ull;
@@ -519,7 +602,12 @@ std::size_t fingerprint(const Room &room, const Options &options)
 		mix(b.hi);
 		mix(b.albedo);
 	}
-	mix(room.sun_direction);
+	if (options.sun_steps > 1) {
+		mix(arc_of(room)); // Where on its arc the sun is does not matter.
+	} else {
+		mix(room.sun_direction);
+	}
+	mix(std::clamp(options.sun_steps, 1, max_sun_steps));
 	mix(room.sky.zenith);
 	mix(room.sky.horizon);
 	mix(room.sky.ground);
@@ -559,9 +647,22 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 	pack(map);
 	const std::size_t texels = std::size_t(map.width) * std::size_t(map.height);
 	map.sky.assign(texels, {});
-	map.sun.assign(texels, {});
 	std::vector<char> lit(texels, 0);
-	std::vector<float> sky_variance(texels, 0.0f), sun_variance(texels, 0.0f); // Of each texel's brightness.
+	// The sun's places: where it is, or its heights through a day.
+	const auto steps = std::size_t(std::clamp(options.sun_steps, 1, max_sun_steps));
+	Suns suns{room.sun_direction};
+	if (steps > 1) {
+		out.sun_azimuth = arc_of(room);
+		suns.clear();
+		for (std::size_t s = 0; s < steps; ++s) {
+			// Not quite from the horizon itself, where the sun lights nothing that lies flat.
+			out.sun_angles.push_back(std::clamp(pi * float(s) / float(steps - 1), 0.05f, pi - 0.05f));
+			suns.push_back(sun_at(out.sun_azimuth, out.sun_angles.back()));
+		}
+	}
+	std::vector<std::vector<vec3>> sun_layers(steps, std::vector<vec3>(texels));
+	// Of each texel's brightness; the sky's first.
+	std::vector<std::vector<float>> variance(steps + 1, std::vector<float>(texels, 0.0f));
 	struct Row {
 		std::size_t chart;
 		int y;
@@ -627,29 +728,29 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 				continue; // Under another box.
 			}
 			Random random(texel, 1);
-			double sum[6]{}, squares[2]{};
-			float before[2]{};
+			double sum[3 + 3 * max_sun_steps]{}, squares[1 + max_sun_steps]{};
+			float before[1 + max_sun_steps]{};
 			for (int s = 0; s < side * side; ++s) {
 				const float r1 = (float(s % side) + random.unit()) / float(side);
 				const float r2 = (float(s / side) + random.unit()) / float(side);
-				const Light l = incoming(room, from, cosine_direction(face.normal, r1, r2), options.bounces, random, rays);
-				sum[0] += double(l.sky.x), sum[1] += double(l.sky.y), sum[2] += double(l.sky.z);
-				sum[3] += double(l.sun.x), sum[4] += double(l.sun.y), sum[5] += double(l.sun.z);
+				const Light l = incoming(room, suns, from, cosine_direction(face.normal, r1, r2), options.bounces, random, rays);
 				// The strata take away most of the variance the paths have as a whole: what is left is seen between
 				// neighbouring strata.
-				const float now[2]{brightness(l.sky), brightness(l.sun)};
-				for (int layer = 0; layer < 2; ++layer) {
+				for (std::size_t layer = 0; layer <= steps; ++layer) {
+					const vec3 light = layer == 0 ? l.sky : l.sun[layer - 1];
+					sum[layer * 3] += double(light.x), sum[layer * 3 + 1] += double(light.y), sum[layer * 3 + 2] += double(light.z);
+					const float now = brightness(light);
 					if (s % 2 == 1) {
-						squares[layer] += double(now[layer] - before[layer]) * double(now[layer] - before[layer]);
+						squares[layer] += double(now - before[layer]) * double(now - before[layer]);
 					}
-					before[layer] = now[layer];
+					before[layer] = now;
 				}
 			}
 			const double k = 1.0 / (side * side);
-			map.sky[texel] = {float(sum[0] * k), float(sum[1] * k), float(sum[2] * k)};
-			map.sun[texel] = {float(sum[3] * k), float(sum[4] * k), float(sum[5] * k)};
-			sky_variance[texel] = float(squares[0] * k * k);
-			sun_variance[texel] = float(squares[1] * k * k);
+			for (std::size_t layer = 0; layer <= steps; ++layer) {
+				(layer == 0 ? map.sky : sun_layers[layer - 1])[texel] = {float(sum[layer * 3] * k), float(sum[layer * 3 + 1] * k), float(sum[layer * 3 + 2] * k)};
+				variance[layer][texel] = float(squares[layer] * k * k);
+			}
 			lit[texel] = 1;
 		}
 		step(rays);
@@ -658,17 +759,29 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 		return out;
 	}
 	std::vector<char> filled = lit; // `lit` stays what has light of its own.
+	Layers layers{&map.sky};
+	for (std::vector<vec3> &layer : sun_layers) {
+		layers.push_back(&layer);
+	}
 	parallel(int(map.charts.size()), threads, nullptr, [&](int i) {
 		const Chart &c = map.charts[std::size_t(i)];
 		if (options.smooth) {
-			smooth_noise(map, c, lit, map.sky, sky_variance);
-			smooth_noise(map, c, lit, map.sun, sun_variance);
+			for (std::size_t layer = 0; layer < layers.size(); ++layer) {
+				smooth_noise(map, c, lit, *layers[layer], variance[layer]);
+			}
 		}
-		fill_hidden(map, c, filled);
+		fill_hidden(map, c, filled, layers);
 	});
-	stitch(map, room);
+	stitch(map, room, layers);
 	for (const Chart &c : map.charts) {
-		repeat_edges(map, c);
+		repeat_edges(map, c, layers);
+	}
+	if (steps == 1) {
+		map.sun = std::move(sun_layers[0]);
+	} else {
+		map.sun.assign(texels, {});
+		map.sun_steps = std::move(sun_layers);
+		grid.sun_steps.assign(steps, std::vector<Harmonics>(grid.probes.size()));
 	}
 
 	const int probe_side = square_root(options.probe_samples);
@@ -679,25 +792,69 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 		if (!room.inside_a_box(from)) {
 			probe.valid = true;
 			Random random(std::uint64_t(i), 2);
+			std::array<Harmonics, max_sun_steps> sun{};
 			for (int s = 0; s < probe_side * probe_side; ++s) {
 				const float z = 1 - 2 * (float(s % probe_side) + random.unit()) / float(probe_side);
 				const float a = 2 * pi * (float(s / probe_side) + random.unit()) / float(probe_side);
 				const float r = std::sqrt(std::max(0.0f, 1 - z * z));
 				const vec3 d{r * std::cos(a), z, r * std::sin(a)};
-				const Light l = incoming(room, from, d, options.bounces, random, rays);
+				const Light l = incoming(room, suns, from, d, options.bounces, random, rays);
 				float p[9];
 				polynomial(d, p);
 				for (std::size_t k = 0; k < 9; ++k) {
 					const float w = p[k] * to_irradiance[k] * 4 * pi / float(probe_side * probe_side);
 					probe.sky[k] += l.sky * w;
-					probe.sun[k] += l.sun * w;
+					for (std::size_t place = 0; place < steps; ++place) {
+						sun[place][k] += l.sun[place] * w;
+					}
+				}
+			}
+			if (steps == 1) {
+				probe.sun = sun[0];
+			} else {
+				for (std::size_t s = 0; s < steps; ++s) {
+					grid.sun_steps[s][std::size_t(i)] = sun[s];
 				}
 			}
 		}
 		step(rays);
 	});
-	if (probes_done) {
+	if (probes_done && steps == 1) {
 		out.finished = make_pixel_grid(room, options, map, lit, grid, threads, cancel);
+	} else if (probes_done) {
+		// The sky's fit weighs each place by all the light there: with the sun's, averaged over the day.
+		const auto take = [&](const std::vector<vec3> &texel_layer, const std::vector<Harmonics> &probe_layer) {
+			map.sun = texel_layer;
+			for (std::size_t i = 0; i < grid.probes.size(); ++i) {
+				grid.probes[i].sun = probe_layer[i];
+			}
+		};
+		std::vector<vec3> mean(texels);
+		std::vector<Harmonics> probe_mean(grid.probes.size());
+		for (std::size_t s = 0; s < steps; ++s) {
+			for (std::size_t i = 0; i < texels; ++i) {
+				mean[i] += map.sun_steps[s][i] * (1.0f / float(steps));
+			}
+			for (std::size_t i = 0; i < probe_mean.size(); ++i) {
+				for (std::size_t k = 0; k < 9; ++k) {
+					probe_mean[i][k] += grid.sun_steps[s][i][k] * (1.0f / float(steps));
+				}
+			}
+		}
+		take(mean, probe_mean);
+		bool whole = make_pixel_grid(room, options, map, lit, grid, threads, cancel);
+		const std::vector<Probe> sky = grid.fitted;
+		grid.fitted_sun_steps.assign(steps, std::vector<Harmonics>(grid.probes.size()));
+		for (std::size_t s = 0; s < steps && whole; ++s) {
+			take(map.sun_steps[s], grid.sun_steps[s]);
+			whole = make_pixel_grid(room, options, map, lit, grid, threads, cancel, true);
+			for (std::size_t i = 0; i < grid.probes.size(); ++i) {
+				grid.fitted_sun_steps[s][i] = grid.fitted[i].sun;
+			}
+		}
+		grid.fitted = sky;
+		set_sun(out, room.sun_direction);
+		out.finished = whole;
 	}
 	out.rays = all_rays;
 	out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

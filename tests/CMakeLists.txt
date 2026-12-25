@@ -1,7 +1,7 @@
 # The baker against answers known without it. No window, no graphics API.
 add_executable(bake_tests bake_tests.cpp)
 target_link_libraries(bake_tests PRIVATE aif_bake)
-foreach(case open_sky furnace closed_box sun_bounce harmonics probe_leak light_grid light_grid_sun stitch packing repeatable)
+foreach(case open_sky furnace closed_box sun_bounce harmonics probe_leak light_grid light_grid_sun stitch day packing repeatable)
 	add_test(NAME bake.${case} COMMAND bake_tests ${case})
 endforeach()
 

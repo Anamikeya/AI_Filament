@@ -7,8 +7,13 @@
 //   sky   the sky's light, arriving directly and after bounces, for the sky's colours as they were when baked
 //   sun   the sun's light after at least one bounce, for a white sun of irradiance 1 (its direct light is left to the
 //         renderer's shadow map)
-// so a renderer can change the sun's colour and strength and the sky's strength without baking again. A new sun
-// direction, new sky colours, or a box or colour changed needs a new bake.
+// so a renderer can change the sun's colour and strength and the sky's strength without baking again. New sky colours,
+// or a box or colour changed, need a new bake.
+//
+// The sun's place: baked for one direction (Options::sun_steps 1), a new direction needs a new bake. Baked for a day
+// (more steps), the sun layer is kept for that many heights of the sun along its arc, from one horizon over the zenith to
+// the other, and set_sun() makes the layer for any height between from the two nearest. Only turning the arc (another
+// azimuth) then needs a new bake.
 //
 // Values are irradiance / pi: what a white Lambert surface reflects. The colour drawn is albedo * value.
 #include <rimgui/rt/math.h>
@@ -24,6 +29,8 @@ namespace aif::bake {
 using rimgui::rt::vec2;
 using rimgui::rt::vec3;
 
+constexpr int max_sun_steps = 16;
+
 struct Box {
 	vec3 lo, hi, albedo;
 };
@@ -37,6 +44,9 @@ struct Sky {
 struct Room {
 	std::vector<Box> boxes;
 	vec3 sun_direction{0, 1, 0}; // Towards the sun, unit length.
+	// The azimuth of the arc the sun moves on, as sun_azimuth() gives it, for a bake for a day. Negative: taken from the
+	// direction, which a sun straight overhead does not tell.
+	float sun_arc = -1;
 	Sky sky;
 	bool inside_a_box(vec3 point) const;
 	// Whether anything is between a point and `distance` along the unit `direction`.
@@ -54,6 +64,7 @@ struct Options {
 	// The grid as every pixel reads it (light_grid.h).
 	float grid_off_surface = 0.5f; // From a surface to where its light is looked up, in parts of the spacing.
 	bool grid_fit = true;          // Fit it to the light on the surfaces; off, it is the probes as they are, and leaks.
+	int sun_steps = 1; // Heights of the sun baked, up to max_sun_steps; 1: only where the room's sun is.
 	int threads = 0; // 0: one less than the machine has.
 };
 
@@ -67,6 +78,7 @@ struct Chart {
 struct Lightmap {
 	int width = 0, height = 0;
 	std::vector<vec3> sky, sun;
+	std::vector<std::vector<vec3>> sun_steps; // Baked for a day: the sun layer at each height; `sun` is made of them.
 	std::vector<Chart> charts; // Six a box, in order: charts[box * 6 + face].
 };
 
@@ -88,6 +100,8 @@ struct ProbeGrid {
 	// The same for pixels, which cannot test what they see (light_grid.h).
 	std::vector<Probe> fitted;
 	float off_surface = 0; // In metres.
+	// Baked for a day: every probe's sun layer at each height, as it saw it and fitted; the probes' own are made of them.
+	std::vector<std::vector<Harmonics>> sun_steps, fitted_sun_steps;
 	vec3 position(int x, int y, int z) const;
 	// The light at a point: the eight probes round it, leaving out those inside boxes and those the point cannot see
 	// (through a wall), which is what keeps light from leaking between rooms.
@@ -101,7 +115,22 @@ struct Baked {
 	std::uint64_t rays = 0;
 	std::size_t fingerprint = 0; // Of the room and the options it was baked from.
 	bool finished = false;       // False when cancelled.
+	// Baked for a day (empty otherwise): the arc's azimuth, the heights baked as angles along it, 0 to pi, and the sun
+	// the layers are made for now. The version counts the changes, for whoever keeps textures of them.
+	float sun_azimuth = 0;
+	std::vector<float> sun_angles;
+	vec3 sun_direction;
+	int sun_version = 0;
 };
+
+// The sun's arc through a direction: the azimuth of the vertical plane it lies in, in radians, in steps of a hundredth of
+// a degree and with opposite azimuths taken as one; and where on that arc a direction is, 0 at one horizon, pi at the other.
+float sun_azimuth(vec3 direction);
+float sun_angle(float azimuth, vec3 direction);
+vec3 sun_at(float azimuth, float angle);
+// Makes the sun layers for a direction of the sun on the baked arc. False when there was nothing to do: not baked for a
+// day, a bake that was cancelled, or the same direction as before.
+bool set_sun(Baked &, vec3 direction);
 
 std::size_t fingerprint(const Room &, const Options &);
 // The same room and options always give the same result, whatever the number of threads. Throws when the probe grid would be

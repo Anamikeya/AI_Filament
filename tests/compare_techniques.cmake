@@ -31,3 +31,8 @@ set(back --look 2.6,1.7,-1.7,-1.5,1,-3.4)
 shoot(reference_back "Path-traced reference" 600 ${back})
 shoot(grid_back "Filament, light grid" 2 ${back})
 compare(grid_back reference_back 0.02)
+# Baked for a day, sixteen heights of the sun: at a height between two of them the light is close to a bake for that sun.
+shoot(day_grid "Filament, light grid" 2 --sun-steps 16)
+compare(day_grid reference 0.035)
+shoot(day_baked "Filament, baked light" 2 --sun-steps 16)
+compare(day_baked reference 0.035)
