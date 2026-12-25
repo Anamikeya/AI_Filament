@@ -1,4 +1,4 @@
-// What the engine does today: the sun in real time, and one ambient light for the whole scene (Filament's IndirectLight).
+// The usual cheap way: the sun in real time, and one ambient light for the whole scene (Filament's IndirectLight).
 material {
     name : Ambient,
     shadingModel : lit,

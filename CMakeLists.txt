@@ -8,6 +8,16 @@ project(AI_Filament LANGUAGES C CXX ASM)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# The phone's app is a program of its own (phone/main.cpp).
+if(ANDROID)
+	if(NOT ANDROID_ABI MATCHES "^(arm64-v8a|x86_64)$")
+		message(FATAL_ERROR "Configure with -DANDROID_ABI=arm64-v8a (phones) or x86_64 (the emulator), not ${ANDROID_ABI}")
+	endif()
+	include(cmake/Filament.cmake)
+	add_subdirectory(phone)
+	return()
+endif()
+
 # ImGui and GLFW: IdlyEngine's copies when they are there (the same commits), else fetched at the kit's pins.
 get_filename_component(_resources "${CMAKE_CURRENT_SOURCE_DIR}/../GameEngine/resources" ABSOLUTE)
 foreach(_lib imgui glfw)
@@ -27,7 +37,7 @@ target_link_libraries(aif_bake PUBLIC rimgui_rt_core)
 
 add_executable(AI_Filament
 	src/main.cpp
-	src/room.h src/room.cpp
+	src/room.h src/room.cpp src/room_layout.h src/room_layout.cpp
 	src/filament_room.h src/filament_room.cpp
 	src/techniques.h src/techniques.cpp
 	src/template_techniques.h src/template_techniques.cpp
@@ -36,9 +46,22 @@ target_link_libraries(AI_Filament PRIVATE aif_bake rimgui_rt filament)
 set_target_properties(AI_Filament PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 rimgui_add_shaders(AI_Filament shaders)
 rimgui_windows_app(AI_Filament)
-aif_add_materials(AI_Filament materials/baked.mat materials/probe.mat materials/ambient.mat)
+aif_add_materials(AI_Filament materials/baked.mat materials/probe.mat materials/ambient.mat materials/baked_one.mat)
 
-foreach(_target aif_bake AI_Filament)
+# For the phone (phone/): cook_room bakes the room into one file, phone_rehearsal runs the phone's measuring here, and
+# show_picture makes a PNG of a picture the phone took.
+add_library(aif_cooked STATIC src/cooked_room.h src/cooked_room.cpp src/room_layout.h src/room_layout.cpp)
+target_link_libraries(aif_cooked PUBLIC aif_bake)
+add_executable(cook_room src/cook_room.cpp)
+target_link_libraries(cook_room PRIVATE aif_cooked)
+add_executable(phone_rehearsal src/phone_rehearsal.cpp src/phone_run.h src/phone_run.cpp src/room_view.h src/room_view.cpp)
+target_link_libraries(phone_rehearsal PRIVATE aif_cooked filament)
+add_dependencies(phone_rehearsal AI_Filament_materials)
+add_executable(show_picture src/show_picture.cpp)
+target_link_libraries(show_picture PRIVATE aif_cooked)
+set_target_properties(cook_room phone_rehearsal show_picture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+foreach(_target aif_bake aif_cooked cook_room phone_rehearsal show_picture AI_Filament)
 	if(MSVC)
 		target_compile_options(${_target} PRIVATE /W4 /permissive- /utf-8)
 		target_compile_definitions(${_target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

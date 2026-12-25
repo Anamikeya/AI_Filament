@@ -27,3 +27,13 @@ target_compile_definitions(filament_room_tests PRIVATE AIF_MATERIALS="${CMAKE_BI
 add_dependencies(filament_room_tests AI_Filament)
 add_test(NAME filament_room COMMAND filament_room_tests)
 set_tests_properties(filament_room PROPERTIES RUN_SERIAL ON TIMEOUT 300)
+
+# The room as the phone reads it, and the phone's run rehearsed here: its pictures must be as near the reference as the lab's.
+add_executable(cooked_room_tests cooked_room_tests.cpp)
+target_link_libraries(cooked_room_tests PRIVATE aif_cooked)
+add_test(NAME cooked_room COMMAND cooked_room_tests)
+add_test(NAME phone_rehearsal COMMAND ${CMAKE_COMMAND} -DCOOK=$<TARGET_FILE:cook_room> -DREHEARSAL=$<TARGET_FILE:phone_rehearsal>
+	-DSHOW=$<TARGET_FILE:show_picture> -DLAB=$<TARGET_FILE:AI_Filament> -DCOMPARE=$<TARGET_FILE:compare_images>
+	-DMATERIALS=${CMAKE_BINARY_DIR}/bin/materials -DOUT=${CMAKE_BINARY_DIR}/tests/phone_rehearsal
+	-P ${CMAKE_CURRENT_SOURCE_DIR}/phone_rehearsal.cmake WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(phone_rehearsal PROPERTIES RUN_SERIAL ON TIMEOUT 300)

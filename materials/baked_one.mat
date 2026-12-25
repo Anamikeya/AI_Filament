@@ -1,0 +1,23 @@
+// As baked.mat, with the lightmap's two layers added up beforehand: one texture read fewer, and a sun and sky whose
+// strength cannot change.
+material {
+    name : BakedOne,
+    shadingModel : lit,
+    blending : opaque,
+    requires : [ uv1 ],
+    flipUV : false,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : sampler2d, name : lightmap }
+    ]
+}
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = vec4(materialParams.baseColor, 1.0);
+        material.roughness = 1.0;
+        material.reflectance = 0.0;
+        highp vec2 uv = getUV1();
+        material.emissive = vec4(materialParams.baseColor * texture(materialParams_lightmap, uv).rgb, 1.0);
+    }
+}
