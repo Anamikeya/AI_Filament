@@ -139,6 +139,10 @@ void harmonics_case()
 	const Baked b = bake(room, quick());
 	const Probe p = b.probes.sample(room, {0.5f, 0.9f, 0.5f});
 	check(p.valid, "a probe in the open");
+	const Room nothing;
+	const Probe alone = bake(nothing, quick()).probes.sample(nothing, {3, 2, 1});
+	check(alone.valid, "a probe where there are no boxes");
+	near_to(evaluate(alone.sky, {0, 1, 0}).z, evaluate(sh, {0, 1, 0}).z, 0.02f, "a probe where there are no boxes, up");
 	near_to(evaluate(p.sky, {0, 1, 0}).z, evaluate(sh, {0, 1, 0}).z, 0.02f, "a probe in the open, up");
 	near_to(evaluate(p.sky, {1, 0, 0}).z, evaluate(sh, {1, 0, 0}).z, 0.02f, "a probe in the open, sideways");
 }
@@ -202,6 +206,15 @@ void repeatable_case()
 	check(fingerprint(room, one) != a.fingerprint, "a changed colour needs a new fingerprint");
 	const std::atomic<bool> cancel = true;
 	check(!bake(room, one, &cancel).finished, "a cancelled bake says so");
+	one.probe_spacing = 0.05f;
+	room.boxes[0].hi.x = 1000;
+	bool threw = false;
+	try {
+		bake(room, one);
+	} catch (const std::exception &) {
+		threw = true;
+	}
+	check(threw, "a probe grid far too large is refused");
 }
 
 } // namespace

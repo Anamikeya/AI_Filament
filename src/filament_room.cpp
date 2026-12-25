@@ -106,6 +106,7 @@ GLuint float_texture(int width, int height, const std::vector<vec3> &texels)
 struct FilamentRoom::Impl {
 	filament::Engine *engine = nullptr;
 	filament::Renderer *renderer = nullptr;
+	std::vector<std::array<int, 5>> renderer_sizes; // Width, height, MSAA, shadow map, cascades drawn with it.
 	utils::Entity camera_entity, sun;
 	filament::Camera *camera = nullptr;
 	filament::Material *baked_material = nullptr, *probe_material = nullptr, *ambient_material = nullptr;
@@ -136,12 +137,11 @@ struct FilamentRoom::Impl {
 	std::array<Variant, 2> variants;
 	filament::IndirectLight *ambient = nullptr;
 	bake::Sky ambient_sky;
-	float ambient_strength = -1;
+	vec3 ambient_strength;
 
 	// The lab's output textures as Filament render targets: one a side of the comparison.
 	struct Target {
-		GLuint id = 0;
-		int width = 0, height = 0;
+		std::uint64_t version = 0; // The lab texture's: its name may be used again for another.
 		std::uint64_t used = 0;
 		filament::Texture *color = nullptr, *depth = nullptr;
 		filament::RenderTarget *target = nullptr;
@@ -206,11 +206,7 @@ struct FilamentRoom::Impl {
 		if (!engine) {
 			throw std::runtime_error("Filament could not start");
 		}
-		renderer = engine->createRenderer();
-		filament::Renderer::ClearOptions clear;
-		clear.clearColor = {0, 0, 0, 0};
-		clear.clear = true;
-		renderer->setClearOptions(clear);
+		start_renderer();
 		camera_entity = utils::EntityManager::get().create();
 		camera = engine->createCamera(camera_entity);
 		camera->setExposure(1.0f); // The lab's units as they are: a light of 1 adds 1.
@@ -229,6 +225,29 @@ struct FilamentRoom::Impl {
 			v.view->setShadowType(filament::View::ShadowType::PCF);
 		}
 		make_ball();
+	}
+
+	void start_renderer()
+	{
+		destroy(renderer);
+		renderer = engine->createRenderer();
+		filament::Renderer::ClearOptions clear;
+		clear.clearColor = {0, 0, 0, 0};
+		clear.clear = true;
+		renderer->setClearOptions(clear);
+		renderer_sizes.clear();
+	}
+
+	// Filament keeps the textures it draws through, by size, and lets old ones go only at the end of a frame shown in a
+	// window, which this never does. So a renderer that has drawn at several sizes is replaced, and its textures with it.
+	void limit_memory(const std::array<int, 5> &sizes)
+	{
+		if (std::find(renderer_sizes.begin(), renderer_sizes.end(), sizes) == renderer_sizes.end()) {
+			if (renderer_sizes.size() >= 4) {
+				start_renderer();
+			}
+			renderer_sizes.push_back(sizes);
+		}
 	}
 
 	void make_ball()
@@ -384,10 +403,9 @@ struct FilamentRoom::Impl {
 
 	filament::RenderTarget *target_for(const rimgui::rt::RenderTarget &output)
 	{
-		const GLuint id = output.color(0);
 		Target *t = &targets[0];
 		for (Target &have : targets) {
-			if (have.target && have.id == id && have.width == output.width() && have.height == output.height()) {
+			if (have.target && have.version == output.version()) {
 				have.used = ++uses;
 				return have.target;
 			}
@@ -396,22 +414,21 @@ struct FilamentRoom::Impl {
 			}
 		}
 		release(*t);
-		t->id = id;
-		t->width = output.width();
-		t->height = output.height();
+		t->version = output.version();
+		const auto width = std::uint32_t(output.width()), height = std::uint32_t(output.height());
 		t->used = ++uses;
 		using Usage = filament::Texture::Usage;
 		t->color = filament::Texture::Builder()
-					   .width(std::uint32_t(t->width))
-					   .height(std::uint32_t(t->height))
+					   .width(width)
+					   .height(height)
 					   .levels(1)
 					   .format(filament::Texture::InternalFormat::RGBA16F)
 					   .usage(Usage::COLOR_ATTACHMENT | Usage::SAMPLEABLE)
-					   .import(std::intptr_t(id))
+					   .import(std::intptr_t(output.color(0)))
 					   .build(*engine);
 		t->depth = filament::Texture::Builder()
-					   .width(std::uint32_t(t->width))
-					   .height(std::uint32_t(t->height))
+					   .width(width)
+					   .height(height)
 					   .levels(1)
 					   .format(filament::Texture::InternalFormat::DEPTH32F)
 					   .usage(Usage::DEPTH_ATTACHMENT)
@@ -424,11 +441,11 @@ struct FilamentRoom::Impl {
 	}
 
 	// The open sky's light as Filament's one ambient light.
-	void set_ambient(const SceneView &scene, float strength)
+	void set_ambient(const SceneView &scene, vec3 strength)
 	{
 		const auto same = [](vec3 a, vec3 b) { return length(a - b) == 0; };
 		const bake::Sky &sky = scene.room.sky;
-		if (ambient && ambient_strength == strength && same(sky.zenith, ambient_sky.zenith) && same(sky.horizon, ambient_sky.horizon) &&
+		if (ambient && same(strength, ambient_strength) && same(sky.zenith, ambient_sky.zenith) && same(sky.horizon, ambient_sky.horizon) &&
 			same(sky.ground, ambient_sky.ground)) {
 			return;
 		}
@@ -518,7 +535,7 @@ void FilamentRoom::draw(rimgui::rt::Frame &frame, const SceneView &scene, const 
 		}
 	}
 	if (!use_bake) {
-		p.set_ambient(scene, scene.sky_strength * options.ambient_level);
+		p.set_ambient(scene, options.ambient_level * scene.sky_strength);
 	}
 
 	auto &lights = p.engine->getLightManager();
@@ -545,7 +562,9 @@ void FilamentRoom::draw(rimgui::rt::Frame &frame, const SceneView &scene, const 
 	const float nothing[4]{0, 0, 0, 0};
 	frame.output->clear(nothing);
 	glFinish(); // The lab's work on the shared texture first, then Filament's, then the lab's again.
+	p.limit_memory({frame.width, frame.height, options.msaa, options.shadow_map, options.cascades});
 	p.renderer->renderStandaloneView(v.view);
+	p.renderer->skipFrame(); // The end of a frame, for Filament to take back what was destroyed: entities among it.
 	p.engine->flushAndWait();
 	frame.output->bind();
 }

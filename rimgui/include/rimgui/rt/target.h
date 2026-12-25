@@ -37,6 +37,9 @@ public:
 	Format format(std::size_t index) const { return formats_[index]; }
 	int width() const { return width_; }
 	int height() const { return height_; }
+	// Different every time the textures are made, over all targets: OpenGL may give a new texture a deleted one's name,
+	// so whoever keeps something made from them compares this.
+	unsigned long long version() const { return version_; }
 	const std::string &name() const { return name_; }
 
 private:
@@ -47,6 +50,7 @@ private:
 	GLuint fbo_ = 0, depth_ = 0;
 	std::vector<GLuint> colors_;
 	int width_ = 0, height_ = 0;
+	unsigned long long version_ = 0;
 };
 
 // A texture made with no framebuffer, for compute shaders to write (glBindImageTexture) or for lookup tables.

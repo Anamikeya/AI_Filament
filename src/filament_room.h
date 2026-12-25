@@ -18,10 +18,10 @@ enum class Lighting {
 
 struct DrawOptions {
 	bool sun = true; // The sun's direct light and shadows.
-	int shadow_map = 2048;
+	int shadow_map = 2048; // Filament goes no higher.
 	int cascades = 3;
 	int msaa = 4;
-	float ambient_level = 1; // Of the one ambient light, set by eye as a level's author would.
+	rimgui::rt::vec3 ambient_level{1, 1, 1}; // Of the one ambient light, by channel, as a level's author would set it.
 };
 
 class FilamentRoom {

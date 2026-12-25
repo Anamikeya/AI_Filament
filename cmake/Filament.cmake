@@ -30,6 +30,9 @@ set(FILAMENT_SHORTEN_MSVC_COMPILATION OFF CACHE BOOL "" FORCE)
 # Filament's glslang caches a relative install prefix when it was defaulted, which breaks later configures.
 set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OFF)
 file(RELATIVE_PATH IMPORT_EXECUTABLES_DIR "${_filament}" "${CMAKE_BINARY_DIR}/filament-tools")
+if(IS_ABSOLUTE "${IMPORT_EXECUTABLES_DIR}")
+	message(FATAL_ERROR "The build folder must be on the same drive as Filament (${_filament}): its build uses a relative path between them.")
+endif()
 add_subdirectory("${_filament}" "${CMAKE_BINARY_DIR}/filament" EXCLUDE_FROM_ALL SYSTEM)
 
 # aif_add_materials(<target> <file.mat>...): compiled by matc into materials/ beside the program.

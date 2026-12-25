@@ -7,8 +7,8 @@
 
 namespace aif {
 
-// Switches besides the lab's own, for scripted comparisons: --bounced-only (no direct sun), --ambient-level <x> (the one
-// ambient light's), --samples <n> (paths a texel), --probe-spacing <m>, --no-smooth.
+// Switches besides the lab's own, for scripted comparisons: --bounced-only (no direct sun), --ambient-level <x | r,g,b> (the
+// one ambient light's), --samples <n> (paths a texel), --probe-spacing <m>, --no-smooth.
 void add_techniques(rimgui::rt::Lab &lab, int argc, char **argv);
 
 } // namespace aif

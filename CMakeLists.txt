@@ -2,7 +2,7 @@
 #   cmd /c "tools\msvc.cmd cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release"
 #   cmd /c "tools\msvc.cmd cmake --build build"
 #   cmd /c "tools\msvc.cmd ctest --test-dir build --output-on-failure"
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.25)
 project(AI_Filament LANGUAGES C CXX ASM)
 
 set(CMAKE_CXX_STANDARD 20)

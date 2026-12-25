@@ -94,6 +94,8 @@ bool RenderTarget::resize(int width, int height)
 	release();
 	width_ = width;
 	height_ = height;
+	static unsigned long long made = 0;
+	version_ = ++made;
 	glGenFramebuffers(1, &fbo_);
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
 	std::vector<GLenum> draw_buffers;

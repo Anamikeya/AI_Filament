@@ -532,7 +532,10 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 	// The probes' grid, over everything, from just above the lowest floor.
 	ProbeGrid &grid = out.probes;
 	grid.spacing = std::max(options.probe_spacing, 0.05f);
-	if (!room.boxes.empty()) {
+	if (room.boxes.empty()) {
+		grid.nx = grid.ny = grid.nz = 1; // The open sky.
+		grid.probes.resize(1);
+	} else {
 		vec3 lo = room.boxes[0].lo, hi = room.boxes[0].hi;
 		for (const Box &b : room.boxes) {
 			lo = {std::min(lo.x, b.lo.x), std::min(lo.y, b.lo.y), std::min(lo.z, b.lo.z)};
@@ -559,7 +562,8 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 		}
 	};
 
-	const int side = square_root(options.samples);
+	// An even number of strata across, so that neighbouring ones can be paired to measure the noise.
+	const int side = std::max(square_root(options.samples) / 2 * 2, 2);
 	const bool texels_done = parallel(int(rows.size()), threads, cancel, [&](int i) {
 		const Row row = rows[std::size_t(i)];
 		const Chart &c = map.charts[row.chart];
@@ -577,21 +581,28 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 			}
 			Random random(texel, 1);
 			double sum[6]{}, squares[2]{};
+			float before[2]{};
 			for (int s = 0; s < side * side; ++s) {
 				const float r1 = (float(s % side) + random.unit()) / float(side);
 				const float r2 = (float(s / side) + random.unit()) / float(side);
 				const Light l = incoming(room, from, cosine_direction(face.normal, r1, r2), options.bounces, random, rays);
 				sum[0] += double(l.sky.x), sum[1] += double(l.sky.y), sum[2] += double(l.sky.z);
 				sum[3] += double(l.sun.x), sum[4] += double(l.sun.y), sum[5] += double(l.sun.z);
-				squares[0] += double(brightness(l.sky)) * double(brightness(l.sky));
-				squares[1] += double(brightness(l.sun)) * double(brightness(l.sun));
+				// The strata take away most of the variance the paths have as a whole: what is left is seen between
+				// neighbouring strata.
+				const float now[2]{brightness(l.sky), brightness(l.sun)};
+				for (int i = 0; i < 2; ++i) {
+					if (s % 2 == 1) {
+						squares[i] += double(now[i] - before[i]) * double(now[i] - before[i]);
+					}
+					before[i] = now[i];
+				}
 			}
 			const double k = 1.0 / (side * side);
 			map.sky[texel] = {float(sum[0] * k), float(sum[1] * k), float(sum[2] * k)};
 			map.sun[texel] = {float(sum[3] * k), float(sum[4] * k), float(sum[5] * k)};
-			const double sky_mean = double(brightness(map.sky[texel])), sun_mean = double(brightness(map.sun[texel]));
-			sky_variance[texel] = float(std::max(squares[0] * k - sky_mean * sky_mean, 0.0) * k);
-			sun_variance[texel] = float(std::max(squares[1] * k - sun_mean * sun_mean, 0.0) * k);
+			sky_variance[texel] = float(squares[0] * k * k);
+			sun_variance[texel] = float(squares[1] * k * k);
 			lit[texel] = 1;
 		}
 		step(rays);

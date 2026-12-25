@@ -45,7 +45,7 @@ struct Room {
 
 struct Options {
 	float texels_per_metre = 12;
-	int samples = 256;        // Paths a texel; rounded down to a square number.
+	int samples = 256;        // Paths a texel; rounded down to the square of an even number.
 	bool smooth = true;       // Average neighbouring texels whose difference is no more than their noise.
 	int probe_samples = 4096; // Paths a probe; rounded down to a square number.
 	int bounces = 8;
@@ -97,7 +97,8 @@ struct Baked {
 };
 
 std::size_t fingerprint(const Room &, const Options &);
-// The same room and options always give the same result, whatever the number of threads.
+// The same room and options always give the same result, whatever the number of threads. Throws when the probe grid would be
+// too large.
 Baked bake(const Room &, const Options &, const std::atomic<bool> *cancel = nullptr, std::atomic<float> *progress = nullptr);
 
 // A face's geometry: point(u, v) for u, v in 0..1 is origin + u * edge_u + v * edge_v.

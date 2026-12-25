@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -48,6 +50,7 @@ public:
 
 	const bake::Baked &latest(const bake::Room &room)
 	{
+		options.probe_spacing = std::max(options.probe_spacing, 0.25f);
 		const std::size_t wanted = bake::fingerprint(room, options);
 		if (!baked_) {
 			baked_ = bake::bake(room, options);
@@ -55,7 +58,10 @@ public:
 		}
 		if (worker_.joinable() && done_) {
 			worker_.join();
-			if (result_.finished) {
+			if (!error_.empty()) {
+				error_shown_ = error_;
+				failed_ = working_on_; // Not again until something changes.
+			} else if (result_.finished && baked_->fingerprint != wanted) {
 				baked_ = std::move(result_);
 				boxes_ = working_boxes_;
 			}
@@ -67,18 +73,29 @@ public:
 			boxes_ = room.boxes.size();
 		}
 		stale_ = baked_->fingerprint != wanted;
+		if (!stale_) {
+			stop(); // Changed and changed back: what is being baked is no longer wanted.
+		}
+		if (failed_ != wanted) {
+			error_shown_.clear();
+		}
 		// Once whatever is being changed has held still for a few frames.
 		still_ = wanted == last_wanted_ ? still_ + 1 : 0;
 		last_wanted_ = wanted;
-		if (stale_ && (asked_ || (automatic && still_ > 15)) && !(worker_.joinable() && working_on_ == wanted)) {
+		if (stale_ && failed_ != wanted && (asked_ || (automatic && still_ > 15)) && !(worker_.joinable() && working_on_ == wanted)) {
 			stop();
 			working_on_ = wanted;
 			working_boxes_ = room.boxes.size();
 			cancel_ = false;
 			done_ = false;
 			progress_ = 0;
+			error_.clear();
 			worker_ = std::thread([this, room, chosen = options] {
-				result_ = bake::bake(room, chosen, &cancel_, &progress_);
+				try {
+					result_ = bake::bake(room, chosen, &cancel_, &progress_);
+				} catch (const std::exception &e) {
+					error_ = e.what(); // Read once done_ is set and the thread joined.
+				}
 				done_ = true;
 			});
 		}
@@ -88,17 +105,19 @@ public:
 
 	void settings()
 	{
-		ImGui::SliderFloat("Texels a metre", &options.texels_per_metre, 2, 32, "%.0f");
-		ImGui::SliderInt("Paths a texel", &options.samples, 16, 4096, "%d", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderFloat("Texels a metre", &options.texels_per_metre, 2, 32, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderInt("Paths a texel", &options.samples, 16, 4096, "%d", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
 		ImGui::Checkbox("Smooth out noise", &options.smooth);
-		ImGui::SliderInt("Bounces", &options.bounces, 0, 16);
-		ImGui::SliderFloat("Probe spacing", &options.probe_spacing, 0.25f, 3, "%.2f m");
+		ImGui::SliderInt("Bounces", &options.bounces, 0, 16, "%d", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat("Probe spacing", &options.probe_spacing, 0.25f, 3, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::Checkbox("Bake when something changes", &automatic);
 		if (rimgui::button("Bake now", rimgui::Tone::Accent, stale_ && !worker_.joinable(), "Bake the room as it is now")) {
 			asked_ = true;
 		}
 		if (worker_.joinable()) {
 			ImGui::ProgressBar(progress_);
+		} else if (!error_shown_.empty()) {
+			rimgui::text_warning(("The bake failed: " + error_shown_).c_str());
 		} else if (stale_) {
 			rimgui::text_warning("The baked light is of the room as it was.");
 		}
@@ -120,6 +139,8 @@ private:
 
 	std::optional<bake::Baked> baked_;
 	bake::Baked result_;
+	std::string error_, error_shown_; // The worker's, and its last failure's.
+	std::size_t failed_ = 0;
 	std::thread worker_;
 	std::atomic<bool> cancel_ = false, done_ = false;
 	std::atomic<float> progress_ = 0.0f;
@@ -133,6 +154,7 @@ struct Shared {
 	Baker baker;
 	DrawOptions options;
 	std::unique_ptr<FilamentRoom> filament;
+	std::vector<std::function<void()>> command_line;
 
 	void serialize(Settings &s)
 	{
@@ -147,8 +169,15 @@ struct Shared {
 		s.value("bounces", baker.options.bounces);
 		s.value("probe_spacing", baker.options.probe_spacing);
 		s.value("automatic", baker.automatic);
-		options.ambient_level = std::clamp(options.ambient_level, 0.0f, 10.0f);
-		options.shadow_map = std::clamp(options.shadow_map, 256, 4096);
+		if (s.loading()) { // The command line goes over what was saved.
+			for (const auto &set : command_line) {
+				set();
+			}
+		}
+		for (float *level : {&options.ambient_level.x, &options.ambient_level.y, &options.ambient_level.z}) {
+			*level = std::clamp(*level, 0.0f, 10.0f);
+		}
+		options.shadow_map = std::clamp(options.shadow_map, 256, 2048);
 		options.cascades = std::clamp(options.cascades, 1, 4);
 		options.msaa = options.msaa >= 4 ? 4 : options.msaa >= 2 ? 2 : 1;
 		baker.options.texels_per_metre = std::clamp(baker.options.texels_per_metre, 1.0f, 64.0f);
@@ -173,15 +202,15 @@ public:
 		DrawOptions &o = shared_->options;
 		ImGui::Checkbox("The sun's direct light", &o.sun);
 		ImGui::SetItemTooltip("Off, only the light that has bounced or come from the sky is left. Shared with the other techniques.");
-		ImGui::SliderInt("Shadow map", &o.shadow_map, 256, 4096, "%d px", ImGuiSliderFlags_Logarithmic);
-		ImGui::SliderInt("Cascades", &o.cascades, 1, 4);
+		ImGui::SliderInt("Shadow map", &o.shadow_map, 256, 2048, "%d px", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderInt("Cascades", &o.cascades, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp);
 		int msaa = o.msaa == 4 ? 2 : o.msaa == 2 ? 1 : 0;
 		if (ImGui::Combo("MSAA", &msaa, "Off\0""2x\0""4x\0")) {
 			o.msaa = 1 << msaa;
 		}
 		if (lighting_ == Lighting::OneLight) {
-			ImGui::SliderFloat("Ambient level", &o.ambient_level, 0, 2, "%.2f");
-			ImGui::SetItemTooltip("1 is the open sky's own light. Indoors a level's author would turn it down by eye.");
+			ImGui::SliderFloat3("Ambient level", &o.ambient_level.x, 0, 2, "%.2f");
+			ImGui::SetItemTooltip("Red, green, blue; 1 is the open sky's own light. Indoors a level's author would turn it down by eye.");
 		} else {
 			ImGui::SeparatorText("Baking");
 			shared_->baker.settings();
@@ -235,8 +264,12 @@ public:
 	explicit Reference(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
 	~Reference() override
 	{
-		glDeleteTextures(1, &sum_);
-		glDeleteBuffers(2, buffers_);
+		if (sum_) { // Else OpenGL may never have started.
+			glDeleteTextures(1, &sum_);
+		}
+		if (buffers_[0]) {
+			glDeleteBuffers(2, buffers_);
+		}
 	}
 	std::string name() const override { return "Path-traced reference"; }
 	std::string description() const override
@@ -270,12 +303,28 @@ public:
 			height_ = frame.height;
 			samples_ = 0;
 		}
+		upload(scene);
 		const int choices[]{shared_->options.sun, shared_->baker.options.bounces, trace.version()};
 		if (frame.accumulation == 0 || !std::equal(std::begin(choices), std::end(choices), choices_)) {
 			samples_ = 0;
 			std::copy(std::begin(choices), std::end(choices), choices_);
 		}
-		upload(scene);
+		// The lab says when something changed only on the frame it did, and this may not have been drawn then.
+		std::vector<vec4> seen = boxes_;
+		seen.insert(seen.end(), balls_.begin(), balls_.end());
+		const auto add = [&seen](vec3 v, float w) { seen.push_back({v.x, v.y, v.z, w}); };
+		add(scene.room.sun_direction, scene.sky_strength);
+		add(scene.sun, 0);
+		add(scene.room.sky.zenith, 0);
+		add(scene.room.sky.horizon, 0);
+		add(scene.room.sky.ground, 0);
+		for (int c = 0; c < 4; ++c) {
+			seen.push_back({frame.view_projection.at(0, c), frame.view_projection.at(1, c), frame.view_projection.at(2, c), frame.view_projection.at(3, c)});
+		}
+		if (!std::equal(seen.begin(), seen.end(), seen_.begin(), seen_.end(), [](vec4 a, vec4 b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; })) {
+			samples_ = 0;
+			seen_ = std::move(seen);
+		}
 		{
 			auto timed = frame.scope("Path tracing");
 			trace.use();
@@ -307,7 +356,9 @@ public:
 private:
 	void upload(const SceneView &scene)
 	{
-		std::vector<vec4> boxes, balls;
+		std::vector<vec4> &boxes = boxes_, &balls = balls_;
+		boxes.clear();
+		balls.clear();
 		const auto four = [](vec3 v, float w) { return vec4{v.x, v.y, v.z, w}; };
 		for (const auto &b : scene.room.boxes) {
 			boxes.insert(boxes.end(), {four(b.lo, 0), four(b.hi, 0), four(b.albedo, 0)});
@@ -329,6 +380,7 @@ private:
 	}
 
 	std::shared_ptr<Shared> shared_;
+	std::vector<vec4> boxes_, balls_, seen_;
 	GLuint sum_ = 0, buffers_[2]{};
 	int width_ = 0, height_ = 0, samples_ = 0, paths_ = 2;
 	int choices_[3]{-1, -1, -1};
@@ -339,18 +391,30 @@ private:
 void add_techniques(Lab &lab, int argc, char **argv)
 {
 	auto shared = std::make_shared<Shared>();
+	DrawOptions &options = shared->options;
+	bake::Options &bake = shared->baker.options;
+	const auto set = [&](std::function<void()> change) {
+		change();
+		shared->command_line.push_back(std::move(change));
+	};
+	// Shared owns the changes and outlives them; its members do not move.
 	for (int i = 1; i < argc; ++i) {
 		const std::string arg = argv[i];
+		const bool more = i + 1 < argc;
 		if (arg == "--bounced-only") {
-			shared->options.sun = false;
+			set([&options] { options.sun = false; });
 		} else if (arg == "--no-smooth") {
-			shared->baker.options.smooth = false;
-		} else if (arg == "--ambient-level" && i + 1 < argc) {
-			shared->options.ambient_level = std::clamp(float(std::atof(argv[++i])), 0.0f, 10.0f);
-		} else if (arg == "--probe-spacing" && i + 1 < argc) {
-			shared->baker.options.probe_spacing = std::clamp(float(std::atof(argv[++i])), 0.25f, 10.0f);
-		} else if (arg == "--samples" && i + 1 < argc) {
-			shared->baker.options.samples = std::clamp(std::atoi(argv[++i]), 1, 65536);
+			set([&bake] { bake.smooth = false; });
+		} else if (arg == "--ambient-level" && more) {
+			vec3 level;
+			const int n = std::sscanf(argv[++i], "%f,%f,%f", &level.x, &level.y, &level.z);
+			if (n == 1 || n == 3) {
+				set([&options, level = n == 1 ? vec3{level.x, level.x, level.x} : level] { options.ambient_level = level; });
+			}
+		} else if (arg == "--samples" && more) {
+			set([&bake, n = std::clamp(std::atoi(argv[++i]), 1, 65536)] { bake.samples = n; });
+		} else if (arg == "--probe-spacing" && more) {
+			set([&bake, x = std::clamp(float(std::atof(argv[++i])), 0.25f, 10.0f)] { bake.probe_spacing = x; });
 		}
 	}
 	lab.add(std::make_unique<FilamentTechnique>(shared, Lighting::Baked));

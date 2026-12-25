@@ -4,7 +4,7 @@ Lighting research on [Google Filament](https://github.com/google/filament), in t
 [R_ImGUI](https://github.com/Anamikeya/R_ImGUI). The question it starts with: how close can a renderer that must run on a
 cheap phone get to real light, if everything that bounces is computed beforehand?
 
-| Baked light | One ambient light, level set by hand | Path-traced reference |
+| Baked light | One ambient light, best colour found | Path-traced reference |
 |---|---|---|
 | ![](docs/baked.jpg) | ![](docs/one-ambient-light.jpg) | ![](docs/reference.jpg) |
 
@@ -29,9 +29,12 @@ RMS error against the reference, in display values from 0 to 1, for the pictures
 |---|---|
 | Baked, 1024 paths a texel | 0.022 |
 | Baked, 256 paths a texel (the default) | 0.023 |
-| One ambient light, best level found (0.25) | 0.166 |
+| One ambient light, best colour found (0.4, 0.25, 0.16 of the sky's) | 0.140 |
+| One ambient light, best brightness found, in the sky's own colour (0.25) | 0.166 |
 | One ambient light, the open sky's level (1) | 0.348 |
 | Baked, without the balls | 0.014, mean difference under 0.001 |
+
+The best colour was picked from eight levels a channel, against this very picture, so it flatters the one ambient light.
 
 The last line is the baker's own error; much of it is noise, the reference's included. The rest of the baked picture's error
 is what the bake cannot know: the balls block part of the light, and the bake is made without them.
@@ -42,10 +45,11 @@ CPU time of "Filament" includes waiting for its GPU work.
 Limits: boxes only, not turned; Lambert surfaces, no reflections; moving things cast no shadow in the baked light. A new
 sun direction, sky colour, wall colour or moved box needs a new bake, which runs in the background.
 
-## Build (Windows, Visual Studio with C++, CMake, Ninja)
+## Build (Windows, Visual Studio with C++, CMake 3.25 or later, Ninja)
 
 Filament is built from a local checkout at commit `4e2df5e24d745a332faacccd5dd10660f232e514`: by default
 `../GameEngine/resources/filament`, or set `-DAIF_FILAMENT_DIR=<folder>`. The first build compiles it, which is long.
+The build folder must be on the same drive as that checkout.
 
 ```
 cmd /c "tools\msvc.cmd cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release"
@@ -54,10 +58,11 @@ cmd /c "tools\msvc.cmd ctest --test-dir build -j 8 --output-on-failure"
 ```
 
 The program is `build\bin\AI_Filament.exe`. The tests check the baker against answers worked out by hand, run every
-technique in a hidden window, and compare the baked picture with the reference.
+technique in a hidden window, compare the baked picture with the reference, and work the bridge to Filament through many
+sizes and rebuilds.
 
 Switches for scripted pictures, besides the lab's own (`--technique`, `--compare`, `--save-view`, `--frames`, `--hidden`,
-...): `--samples <n>`, `--probe-spacing <m>`, `--no-smooth`, `--bounced-only`, `--ambient-level <x>`, `--no-balls`.
+...): `--samples <n>`, `--probe-spacing <m>`, `--no-smooth`, `--bounced-only`, `--ambient-level <x>` or `<r>,<g>,<b>`, `--no-balls`.
 
 ## Code
 
@@ -68,4 +73,4 @@ Switches for scripted pictures, besides the lab's own (`--technique`, `--compare
 | `src/techniques.cpp` | The three techniques, and baking in the background |
 | `src/room.*` | The test room |
 | `materials/`, `shaders/` | Filament materials; the lab's shaders, `reference.comp` among them |
-| `rimgui/` | A copy of R_ImGUI's kit, with one addition: `LabConfig::place_camera` |
+| `rimgui/` | A copy of R_ImGUI's kit, with two additions: `LabConfig::place_camera` and `RenderTarget::version` |

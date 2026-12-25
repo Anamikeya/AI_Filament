@@ -10,9 +10,20 @@ add_executable(compare_images compare_images.cpp)
 target_link_libraries(compare_images PRIVATE rimgui_rt_core)
 
 # Every technique draws in a hidden window, one after the other: they share the graphics card.
-add_test(NAME techniques COMMAND AI_Filament --check --hidden WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-set_tests_properties(techniques PROPERTIES RUN_SERIAL ON TIMEOUT 300)
+foreach(technique "Filament, baked light" "Filament, one ambient light" "Path-traced reference" "Forward PBR" "Forward Blinn-Phong" "Deferred + SSAO")
+	string(MAKE_C_IDENTIFIER "${technique}" _name)
+	add_test(NAME technique.${_name} COMMAND AI_Filament --check --hidden --technique "${technique}" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+	set_tests_properties(technique.${_name} PROPERTIES RUN_SERIAL ON TIMEOUT 120)
+endforeach()
 
 add_test(NAME baked_matches_reference COMMAND ${CMAKE_COMMAND} -DLAB=$<TARGET_FILE:AI_Filament> -DCOMPARE=$<TARGET_FILE:compare_images>
 	-DOUT=${CMAKE_BINARY_DIR}/tests/pictures -P ${CMAKE_CURRENT_SOURCE_DIR}/compare_techniques.cmake WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(baked_matches_reference PROPERTIES RUN_SERIAL ON TIMEOUT 300)
+
+# The bridge to Filament over a long session.
+add_executable(filament_room_tests filament_room_tests.cpp ../src/filament_room.cpp)
+target_link_libraries(filament_room_tests PRIVATE aif_bake rimgui_rt filament)
+target_compile_definitions(filament_room_tests PRIVATE AIF_MATERIALS="${CMAKE_BINARY_DIR}/bin/materials" NOMINMAX WIN32_LEAN_AND_MEAN)
+add_dependencies(filament_room_tests AI_Filament)
+add_test(NAME filament_room COMMAND filament_room_tests)
+set_tests_properties(filament_room PROPERTIES RUN_SERIAL ON TIMEOUT 300)
