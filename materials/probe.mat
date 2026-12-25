@@ -1,0 +1,30 @@
+// What moves: the sun in real time, everything else from the probes round it, as spherical harmonics set once an object.
+material {
+    name : Probe,
+    shadingModel : lit,
+    blending : opaque,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3[9], name : harmonics }
+    ]
+}
+fragment {
+    vec3 bakedLight(vec3 n) {
+        return max(materialParams.harmonics[0]
+            + materialParams.harmonics[1] * n.y
+            + materialParams.harmonics[2] * n.z
+            + materialParams.harmonics[3] * n.x
+            + materialParams.harmonics[4] * (n.y * n.x)
+            + materialParams.harmonics[5] * (n.y * n.z)
+            + materialParams.harmonics[6] * (3.0 * n.z * n.z - 1.0)
+            + materialParams.harmonics[7] * (n.z * n.x)
+            + materialParams.harmonics[8] * (n.x * n.x - n.y * n.y), 0.0);
+    }
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = vec4(materialParams.baseColor, 1.0);
+        material.roughness = 1.0;
+        material.reflectance = 0.0;
+        material.emissive = vec4(materialParams.baseColor * bakedLight(getWorldNormalVector()), 1.0);
+    }
+}

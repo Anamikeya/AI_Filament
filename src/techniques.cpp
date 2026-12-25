@@ -1,0 +1,361 @@
+#include "techniques.h"
+
+#include "bake/bake.h"
+#include "filament_room.h"
+#include "room.h"
+
+#include <imgui.h>
+#include <rimgui/widgets.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace aif {
+
+using namespace rimgui::rt;
+
+namespace {
+
+std::filesystem::path program_folder()
+{
+#ifdef _WIN32
+	wchar_t path[MAX_PATH] = L"";
+	const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+	return n ? std::filesystem::path(std::wstring(path, n)).parent_path() : std::filesystem::current_path();
+#else
+	return std::filesystem::current_path();
+#endif
+}
+
+// Bakes on other threads. The first bake is waited for, so the first picture is already right.
+class Baker {
+public:
+	bake::Options options;
+	bool automatic = true;
+
+	~Baker() { stop(); }
+
+	const bake::Baked &latest(const bake::Room &room)
+	{
+		const std::size_t wanted = bake::fingerprint(room, options);
+		if (!baked_) {
+			baked_ = bake::bake(room, options);
+			boxes_ = room.boxes.size();
+		}
+		if (worker_.joinable() && done_) {
+			worker_.join();
+			if (result_.finished) {
+				baked_ = std::move(result_);
+				boxes_ = working_boxes_;
+			}
+		}
+		// Boxes added or taken away: the old lightmap does not fit, so this one is waited for too.
+		if (boxes_ != room.boxes.size()) {
+			stop();
+			baked_ = bake::bake(room, options);
+			boxes_ = room.boxes.size();
+		}
+		stale_ = baked_->fingerprint != wanted;
+		// Once whatever is being changed has held still for a few frames.
+		still_ = wanted == last_wanted_ ? still_ + 1 : 0;
+		last_wanted_ = wanted;
+		if (stale_ && (asked_ || (automatic && still_ > 15)) && !(worker_.joinable() && working_on_ == wanted)) {
+			stop();
+			working_on_ = wanted;
+			working_boxes_ = room.boxes.size();
+			cancel_ = false;
+			done_ = false;
+			progress_ = 0;
+			worker_ = std::thread([this, room, chosen = options] {
+				result_ = bake::bake(room, chosen, &cancel_, &progress_);
+				done_ = true;
+			});
+		}
+		asked_ = false;
+		return *baked_;
+	}
+
+	void settings()
+	{
+		ImGui::SliderFloat("Texels a metre", &options.texels_per_metre, 2, 32, "%.0f");
+		ImGui::SliderInt("Paths a texel", &options.samples, 16, 4096, "%d", ImGuiSliderFlags_Logarithmic);
+		ImGui::Checkbox("Smooth out noise", &options.smooth);
+		ImGui::SliderInt("Bounces", &options.bounces, 0, 16);
+		ImGui::SliderFloat("Probe spacing", &options.probe_spacing, 0.25f, 3, "%.2f m");
+		ImGui::Checkbox("Bake when something changes", &automatic);
+		if (rimgui::button("Bake now", rimgui::Tone::Accent, stale_ && !worker_.joinable(), "Bake the room as it is now")) {
+			asked_ = true;
+		}
+		if (worker_.joinable()) {
+			ImGui::ProgressBar(progress_);
+		} else if (stale_) {
+			rimgui::text_warning("The baked light is of the room as it was.");
+		}
+		if (baked_) {
+			const bake::Lightmap &m = baked_->lightmap;
+			ImGui::TextDisabled("Lightmap %d x %d, two layers; %d probes; %.1f million rays in %.2f s", m.width, m.height, int(baked_->probes.probes.size()),
+				double(baked_->rays) / 1e6, baked_->seconds);
+		}
+	}
+
+private:
+	void stop()
+	{
+		if (worker_.joinable()) {
+			cancel_ = true;
+			worker_.join();
+		}
+	}
+
+	std::optional<bake::Baked> baked_;
+	bake::Baked result_;
+	std::thread worker_;
+	std::atomic<bool> cancel_ = false, done_ = false;
+	std::atomic<float> progress_ = 0.0f;
+	std::size_t working_on_ = 0, last_wanted_ = 0, boxes_ = 0, working_boxes_ = 0;
+	int still_ = 0;
+	bool stale_ = false, asked_ = false;
+};
+
+// Shared by the techniques: one Filament engine, one bake, one set of choices, so a comparison is of the lighting alone.
+struct Shared {
+	Baker baker;
+	DrawOptions options;
+	std::unique_ptr<FilamentRoom> filament;
+
+	void serialize(Settings &s)
+	{
+		s.value("sun", options.sun);
+		s.value("shadow_map", options.shadow_map);
+		s.value("cascades", options.cascades);
+		s.value("msaa", options.msaa);
+		s.value("ambient_level", options.ambient_level);
+		s.value("smooth", baker.options.smooth);
+		s.value("texels_per_metre", baker.options.texels_per_metre);
+		s.value("samples", baker.options.samples);
+		s.value("bounces", baker.options.bounces);
+		s.value("probe_spacing", baker.options.probe_spacing);
+		s.value("automatic", baker.automatic);
+		options.ambient_level = std::clamp(options.ambient_level, 0.0f, 10.0f);
+		options.shadow_map = std::clamp(options.shadow_map, 256, 4096);
+		options.cascades = std::clamp(options.cascades, 1, 4);
+		options.msaa = options.msaa >= 4 ? 4 : options.msaa >= 2 ? 2 : 1;
+		baker.options.texels_per_metre = std::clamp(baker.options.texels_per_metre, 1.0f, 64.0f);
+		baker.options.samples = std::clamp(baker.options.samples, 1, 65536);
+		baker.options.bounces = std::clamp(baker.options.bounces, 0, 32);
+		baker.options.probe_spacing = std::clamp(baker.options.probe_spacing, 0.25f, 10.0f);
+	}
+};
+
+class FilamentTechnique : public Technique {
+public:
+	FilamentTechnique(std::shared_ptr<Shared> shared, Lighting lighting) : shared_(std::move(shared)), lighting_(lighting) {}
+	std::string name() const override { return lighting_ == Lighting::Baked ? "Filament, baked light" : "Filament, one ambient light"; }
+	std::string description() const override
+	{
+		return lighting_ == Lighting::Baked
+				   ? "The sun and its shadows in real time; the sky and every bounce from a lightmap (what stands still) and probes (what moves)."
+				   : "The sun and its shadows in real time, and one ambient light for the whole scene: how the engine lights a level today.";
+	}
+	void settings() override
+	{
+		DrawOptions &o = shared_->options;
+		ImGui::Checkbox("The sun's direct light", &o.sun);
+		ImGui::SetItemTooltip("Off, only the light that has bounced or come from the sky is left. Shared with the other techniques.");
+		ImGui::SliderInt("Shadow map", &o.shadow_map, 256, 4096, "%d px", ImGuiSliderFlags_Logarithmic);
+		ImGui::SliderInt("Cascades", &o.cascades, 1, 4);
+		int msaa = o.msaa == 4 ? 2 : o.msaa == 2 ? 1 : 0;
+		if (ImGui::Combo("MSAA", &msaa, "Off\0""2x\0""4x\0")) {
+			o.msaa = 1 << msaa;
+		}
+		if (lighting_ == Lighting::OneLight) {
+			ImGui::SliderFloat("Ambient level", &o.ambient_level, 0, 2, "%.2f");
+			ImGui::SetItemTooltip("1 is the open sky's own light. Indoors a level's author would turn it down by eye.");
+		} else {
+			ImGui::SeparatorText("Baking");
+			shared_->baker.settings();
+		}
+	}
+	void serialize(Settings &s) override
+	{
+		if (lighting_ == Lighting::Baked) {
+			shared_->serialize(s);
+		}
+	}
+	void render(Frame &frame) override
+	{
+		const SceneView scene = view_of(*frame.scene);
+		const bake::Baked &baked = shared_->baker.latest(scene.room);
+		if (!shared_->filament) {
+			shared_->filament = std::make_unique<FilamentRoom>(program_folder() / "materials");
+		}
+		{
+			auto timed = frame.scope("Filament (CPU, with the wait for its GPU work)");
+			shared_->filament->draw(frame, scene, baked, lighting_, shared_->options);
+		}
+		if (lighting_ == Lighting::Baked) {
+			shared_->filament->expose(frame);
+		}
+		auto timed = frame.scope("Sky");
+		Program &sky = frame.shaders->graphics("sky_under", "rimgui_fullscreen.vert", "sky_under.frag");
+		if (sky.ready()) {
+			glDisable(GL_DEPTH_TEST);
+			glDisable(GL_CULL_FACE);
+			glEnable(GL_BLEND);
+			glBlendFunc(GL_ONE_MINUS_DST_ALPHA, GL_ONE);
+			sky.use();
+			frame.set_camera(sky);
+			sky.set("u_sky", scene.room.sky.zenith);
+			sky.set("u_horizon", scene.room.sky.horizon);
+			sky.set("u_ground", scene.room.sky.ground);
+			sky.set("u_sky_strength", scene.sky_strength);
+			draw_fullscreen_triangle();
+			glDisable(GL_BLEND);
+		}
+	}
+
+private:
+	std::shared_ptr<Shared> shared_;
+	Lighting lighting_;
+};
+
+class Reference : public Technique {
+public:
+	explicit Reference(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
+	~Reference() override
+	{
+		glDeleteTextures(1, &sum_);
+		glDeleteBuffers(2, buffers_);
+	}
+	std::string name() const override { return "Path-traced reference"; }
+	std::string description() const override
+	{
+		return "Every pixel path traced on the GPU, averaged while nothing changes: the picture the others are compared with. "
+			   "Its code is separate from the baker's.";
+	}
+	void settings() override
+	{
+		ImGui::Checkbox("The sun's direct light", &shared_->options.sun);
+		ImGui::SliderInt("Paths a frame", &paths_, 1, 32);
+		ImGui::TextDisabled("%d paths a pixel", samples_);
+	}
+	void serialize(Settings &s) override
+	{
+		s.value("paths", paths_);
+		paths_ = std::clamp(paths_, 1, 32);
+	}
+	void render(Frame &frame) override
+	{
+		const SceneView scene = view_of(*frame.scene);
+		Program &trace = frame.shaders->compute("reference", "reference.comp");
+		Program &show = frame.shaders->graphics("reference_show", "rimgui_fullscreen.vert", "reference_show.frag");
+		if (!has_gl43() || !trace.ready() || !show.ready()) {
+			return;
+		}
+		if (width_ != frame.width || height_ != frame.height) {
+			glDeleteTextures(1, &sum_);
+			sum_ = make_texture(Format::RGBA32F, frame.width, frame.height, GL_NEAREST);
+			width_ = frame.width;
+			height_ = frame.height;
+			samples_ = 0;
+		}
+		const int choices[]{shared_->options.sun, shared_->baker.options.bounces, trace.version()};
+		if (frame.accumulation == 0 || !std::equal(std::begin(choices), std::end(choices), choices_)) {
+			samples_ = 0;
+			std::copy(std::begin(choices), std::end(choices), choices_);
+		}
+		upload(scene);
+		{
+			auto timed = frame.scope("Path tracing");
+			trace.use();
+			frame.set_camera(trace);
+			trace.set("u_box_count", int(scene.room.boxes.size()));
+			trace.set("u_ball_count", int(scene.balls.size()));
+			trace.set("u_sun_direction", scene.room.sun_direction);
+			trace.set("u_sun_color", scene.sun);
+			trace.set("u_sky", scene.room.sky.zenith);
+			trace.set("u_horizon", scene.room.sky.horizon);
+			trace.set("u_ground", scene.room.sky.ground);
+			trace.set("u_sky_strength", scene.sky_strength);
+			trace.set("u_bounces", choices_[1]);
+			trace.set("u_bounced_only", shared_->options.sun ? 0 : 1);
+			trace.set("u_sample", samples_);
+			trace.set("u_paths", paths_);
+			glBindImageTexture(0, sum_, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+			glDispatchCompute(GLuint((frame.width + 7) / 8), GLuint((frame.height + 7) / 8), 1);
+			glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+			samples_ += paths_;
+		}
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_CULL_FACE);
+		show.use();
+		show.texture("u_sum", 0, sum_);
+		draw_fullscreen_triangle();
+	}
+
+private:
+	void upload(const SceneView &scene)
+	{
+		std::vector<vec4> boxes, balls;
+		const auto four = [](vec3 v, float w) { return vec4{v.x, v.y, v.z, w}; };
+		for (const auto &b : scene.room.boxes) {
+			boxes.insert(boxes.end(), {four(b.lo, 0), four(b.hi, 0), four(b.albedo, 0)});
+		}
+		for (const Ball &b : scene.balls) {
+			balls.insert(balls.end(), {four(b.centre, b.radius), four(b.albedo, 0)});
+		}
+		if (!buffers_[0]) {
+			glGenBuffers(2, buffers_);
+		}
+		for (int i = 0; i < 2; ++i) {
+			std::vector<vec4> &data = i == 0 ? boxes : balls;
+			data.push_back({}); // Never empty.
+			glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers_[i]);
+			glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(data.size() * sizeof(vec4)), data.data(), GL_STREAM_DRAW);
+			glBindBufferBase(GL_SHADER_STORAGE_BUFFER, GLuint(i), buffers_[i]);
+		}
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+	}
+
+	std::shared_ptr<Shared> shared_;
+	GLuint sum_ = 0, buffers_[2]{};
+	int width_ = 0, height_ = 0, samples_ = 0, paths_ = 2;
+	int choices_[3]{-1, -1, -1};
+};
+
+} // namespace
+
+void add_techniques(Lab &lab, int argc, char **argv)
+{
+	auto shared = std::make_shared<Shared>();
+	for (int i = 1; i < argc; ++i) {
+		const std::string arg = argv[i];
+		if (arg == "--bounced-only") {
+			shared->options.sun = false;
+		} else if (arg == "--no-smooth") {
+			shared->baker.options.smooth = false;
+		} else if (arg == "--ambient-level" && i + 1 < argc) {
+			shared->options.ambient_level = std::clamp(float(std::atof(argv[++i])), 0.0f, 10.0f);
+		} else if (arg == "--probe-spacing" && i + 1 < argc) {
+			shared->baker.options.probe_spacing = std::clamp(float(std::atof(argv[++i])), 0.25f, 10.0f);
+		} else if (arg == "--samples" && i + 1 < argc) {
+			shared->baker.options.samples = std::clamp(std::atoi(argv[++i]), 1, 65536);
+		}
+	}
+	lab.add(std::make_unique<FilamentTechnique>(shared, Lighting::Baked));
+	lab.add(std::make_unique<FilamentTechnique>(shared, Lighting::OneLight));
+	lab.add(std::make_unique<Reference>(shared));
+}
+
+} // namespace aif

@@ -1,0 +1,29 @@
+// What stands still: the sun in real time (Filament's shadow map), everything else from the lightmap.
+// Bounced light goes in as emissive because Filament has no lightmap input; the scene must have no diffuse ambient light
+// of its own (no IndirectLight, or one with zero harmonics), or it would be counted twice.
+material {
+    name : Baked,
+    shadingModel : lit,
+    blending : opaque,
+    requires : [ uv1 ],
+    flipUV : false,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3, name : sunColor },
+        { type : float, name : skyStrength },
+        { type : sampler2d, name : lightmapSky },
+        { type : sampler2d, name : lightmapSun }
+    ]
+}
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = vec4(materialParams.baseColor, 1.0);
+        material.roughness = 1.0;
+        material.reflectance = 0.0;
+        highp vec2 uv = getUV1();
+        vec3 light = texture(materialParams_lightmapSky, uv).rgb * materialParams.skyStrength
+                   + texture(materialParams_lightmapSun, uv).rgb * materialParams.sunColor;
+        material.emissive = vec4(materialParams.baseColor * light, 1.0);
+    }
+}

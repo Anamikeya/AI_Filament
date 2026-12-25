@@ -1,0 +1,107 @@
+#version 430 core
+#include "room_sky.glsl"
+// The reference: every pixel path traced, one more path a frame, averaged while nothing changes. It shares no code with
+// the baker but the sky's function, so the two agreeing means something. Lambert surfaces, a sun with sharp shadows.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform image2D u_sum;
+
+struct Box { vec4 lo, hi, albedo; };
+struct Ball { vec4 centre_radius, albedo; };
+layout(std430, binding = 0) readonly buffer Boxes { Box boxes[]; };
+layout(std430, binding = 1) readonly buffer Balls { Ball balls[]; };
+
+uniform int u_box_count, u_ball_count;
+uniform mat4 u_inverse_view_projection;
+uniform vec3 u_camera_position;
+uniform vec3 u_sun_direction, u_sun_color;
+uniform int u_bounces;
+uniform int u_sample;        // Paths each pixel has had.
+uniform int u_paths;         // Paths to add now.
+uniform int u_bounced_only;  // 1: without the sun's direct light.
+
+const float PI = 3.14159265359;
+const float OFFSET = 1e-3;
+
+uvec3 seed;
+vec3 random3() // PCG3D (Jarzynski and Olano 2020)
+{
+    seed = seed * 1664525u + 1013904223u;
+    seed.x += seed.y * seed.z; seed.y += seed.z * seed.x; seed.z += seed.x * seed.y;
+    seed ^= seed >> 16u;
+    seed.x += seed.y * seed.z; seed.y += seed.z * seed.x; seed.z += seed.x * seed.y;
+    return vec3(seed >> 8u) / 16777216.0;
+}
+
+bool hit_scene(vec3 o, vec3 d, bool any_hit, out float t, out vec3 n, out vec3 albedo)
+{
+    t = 1e30;
+    n = vec3(0.0);
+    albedo = vec3(0.0);
+    vec3 inv = 1.0 / mix(d, vec3(1e-9), lessThan(abs(d), vec3(1e-9)));
+    for (int i = 0; i < u_box_count; ++i) {
+        vec3 a = (boxes[i].lo.xyz - o) * inv, b = (boxes[i].hi.xyz - o) * inv;
+        vec3 near_t = min(a, b), far_t = max(a, b);
+        float enter = max(near_t.x, max(near_t.y, near_t.z)), leave = min(far_t.x, min(far_t.y, far_t.z));
+        if (enter < leave && leave > 0.0 && enter < t) {
+            if (any_hit) return true;
+            t = max(enter, 0.0);
+            n = enter == near_t.x ? vec3(-sign(d.x), 0.0, 0.0) : enter == near_t.y ? vec3(0.0, -sign(d.y), 0.0) : vec3(0.0, 0.0, -sign(d.z));
+            albedo = enter > 0.0 ? boxes[i].albedo.rgb : vec3(0.0);
+        }
+    }
+    for (int i = 0; i < u_ball_count; ++i) {
+        vec3 c = balls[i].centre_radius.xyz - o;
+        float r = balls[i].centre_radius.w, along = dot(c, d);
+        vec3 off = c - d * along;
+        float h = r * r - dot(off, off);
+        if (h <= 0.0) continue;
+        float s = along - sqrt(h);
+        if (s > 0.0 && s < t) {
+            if (any_hit) return true;
+            t = s;
+            n = normalize(o + d * s - balls[i].centre_radius.xyz);
+            albedo = balls[i].albedo.rgb;
+        }
+    }
+    return t < 1e30;
+}
+
+vec3 cosine_direction(vec3 n, vec2 r)
+{
+    float z = 1.0 - 2.0 * r.x, a = 2.0 * PI * r.y;
+    return normalize(n * 1.0001 + vec3(sqrt(max(0.0, 1.0 - z * z)) * vec2(cos(a), sin(a)), z));
+}
+
+vec3 path(vec3 o, vec3 d)
+{
+    vec3 light = vec3(0.0), throughput = vec3(1.0);
+    for (int bounce = 0;; ++bounce) {
+        float t; vec3 n, albedo;
+        if (!hit_scene(o, d, false, t, n, albedo)) return light + throughput * room_sky(d);
+        // One more surface than the baker's bounces: the first is the one the lightmap lies on.
+        if (bounce > u_bounces) return light;
+        throughput *= albedo;
+        o += d * t + n * OFFSET;
+        float to_sun = dot(n, u_sun_direction);
+        if (to_sun > 0.0 && !(bounce == 0 && u_bounced_only == 1)) {
+            float st; vec3 sn, sa;
+            if (!hit_scene(o, u_sun_direction, true, st, sn, sa)) light += throughput * u_sun_color * (to_sun / PI);
+        }
+        d = cosine_direction(n, random3().xy);
+    }
+}
+
+void main()
+{
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = imageSize(u_sum);
+    if (any(greaterThanEqual(pixel, size))) return;
+    vec4 sum = u_sample == 0 ? vec4(0.0) : imageLoad(u_sum, pixel);
+    for (int i = 0; i < u_paths; ++i) {
+        seed = uvec3(pixel, u_sample + i);
+        random3();
+        vec2 at = (vec2(pixel) + random3().xy) / vec2(size) * 2.0 - 1.0;
+        vec4 far_point = u_inverse_view_projection * vec4(at, 1.0, 1.0);
+        sum += vec4(path(u_camera_position, normalize(far_point.xyz / far_point.w - u_camera_position)), 1.0);
+    }
+    imageStore(u_sum, pixel, sum);
+}

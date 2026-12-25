@@ -1,0 +1,50 @@
+# Google Filament, built from a local checkout that this repository never writes to.
+#   AIF_FILAMENT_DIR   the checkout (https://github.com/google/filament at AIF_FILAMENT_COMMIT)
+# Its build folder must be on the same drive as the checkout: Filament takes its tool manifest as a relative path.
+set(AIF_FILAMENT_COMMIT 4e2df5e24d745a332faacccd5dd10660f232e514) # rc/1.80.0, the commit IdlyEngine is pinned to
+set(AIF_FILAMENT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../GameEngine/resources/filament" CACHE PATH "The Filament checkout")
+get_filename_component(_filament "${AIF_FILAMENT_DIR}" ABSOLUTE)
+if(NOT EXISTS "${_filament}/filament/include/filament/Engine.h")
+	message(FATAL_ERROR "No Filament at ${_filament}. Clone https://github.com/google/filament, check out "
+		"${AIF_FILAMENT_COMMIT}, and set AIF_FILAMENT_DIR to it.")
+endif()
+find_package(Git QUIET)
+if(GIT_FOUND)
+	execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_filament}" rev-parse HEAD OUTPUT_VARIABLE _head
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+	if(_head AND NOT _head STREQUAL AIF_FILAMENT_COMMIT)
+		message(WARNING "Filament is at ${_head}; AI_Filament is tested with ${AIF_FILAMENT_COMMIT}")
+	endif()
+endif()
+
+set(USE_STATIC_CRT OFF CACHE BOOL "" FORCE)
+set(FILAMENT_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
+set(FILAMENT_SKIP_SAMPLES ON CACHE BOOL "" FORCE)
+set(FILAMENT_SKIP_SDL2 ON CACHE BOOL "" FORCE)
+set(FILAMENT_SUPPORTS_OPENGL ON CACHE BOOL "" FORCE)
+set(FILAMENT_SUPPORTS_VULKAN OFF CACHE BOOL "" FORCE)
+set(FILAMENT_SUPPORTS_WEBGPU OFF CACHE BOOL "" FORCE)
+set(FILAMENT_ENABLE_MATDBG OFF CACHE BOOL "" FORCE)
+set(FILAMENT_SHORTEN_MSVC_COMPILATION OFF CACHE BOOL "" FORCE)
+# Filament's glslang caches a relative install prefix when it was defaulted, which breaks later configures.
+set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT OFF)
+file(RELATIVE_PATH IMPORT_EXECUTABLES_DIR "${_filament}" "${CMAKE_BINARY_DIR}/filament-tools")
+add_subdirectory("${_filament}" "${CMAKE_BINARY_DIR}/filament" EXCLUDE_FROM_ALL SYSTEM)
+
+# aif_add_materials(<target> <file.mat>...): compiled by matc into materials/ beside the program.
+function(aif_add_materials target)
+	set(_out)
+	foreach(_mat IN LISTS ARGN)
+		get_filename_component(_name "${_mat}" NAME_WE)
+		get_filename_component(_src "${_mat}" ABSOLUTE)
+		set(_filamat "${CMAKE_BINARY_DIR}/bin/materials/${_name}.filamat")
+		add_custom_command(OUTPUT "${_filamat}"
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin/materials"
+			COMMAND matc -p desktop -a opengl -o "${_filamat}" "${_src}"
+			DEPENDS matc "${_src}" VERBATIM)
+		list(APPEND _out "${_filamat}")
+	endforeach()
+	add_custom_target(${target}_materials DEPENDS ${_out})
+	add_dependencies(${target} ${target}_materials)
+endfunction()

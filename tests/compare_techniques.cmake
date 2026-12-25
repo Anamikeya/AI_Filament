@@ -1,0 +1,23 @@
+# Baked light against the path-traced reference, in hidden windows. cmake -DLAB=... -DCOMPARE=... -DOUT=... -P this
+# Without the balls the two should agree but for noise; with them the bake misses the light the balls block.
+file(MAKE_DIRECTORY "${OUT}")
+function(shoot name technique frames)
+	execute_process(COMMAND "${LAB}" --hidden --no-settings --resolution 640x360 --technique "${technique}" --frames ${frames}
+		--save-view "${OUT}/${name}.png" --log "${OUT}/${name}.log" ${ARGN} RESULT_VARIABLE result)
+	if(NOT result EQUAL 0)
+		message(FATAL_ERROR "${name}: the lab exited with ${result}")
+	endif()
+endfunction()
+function(compare a b limit)
+	execute_process(COMMAND "${COMPARE}" "${OUT}/${a}.png" "${OUT}/${b}.png" --max-rmse ${limit} RESULT_VARIABLE result OUTPUT_VARIABLE said)
+	message(STATUS "${a} against ${b} (limit ${limit}): ${said}")
+	if(NOT result EQUAL 0)
+		message(FATAL_ERROR "${a} is too far from ${b}")
+	endif()
+endfunction()
+shoot(reference_still "Path-traced reference" 600 --no-balls)
+shoot(baked_still "Filament, baked light" 2 --no-balls)
+compare(baked_still reference_still 0.025)
+shoot(reference "Path-traced reference" 600)
+shoot(baked "Filament, baked light" 2)
+compare(baked reference 0.035)

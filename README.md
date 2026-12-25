@@ -1,0 +1,71 @@
+# AI_Filament
+
+Lighting research on [Google Filament](https://github.com/google/filament), in the RenderLab template of
+[R_ImGUI](https://github.com/Anamikeya/R_ImGUI). The question it starts with: how close can a renderer that must run on a
+cheap phone get to real light, if everything that bounces is computed beforehand?
+
+| Baked light | One ambient light, level set by hand | Path-traced reference |
+|---|---|---|
+| ![](docs/baked.jpg) | ![](docs/one-ambient-light.jpg) | ![](docs/reference.jpg) |
+
+## What it does
+
+The test room has a window the sun comes through, a back room only bounced light reaches, furniture, and three balls that
+stand for things that move. Techniques (pick one, or two side by side):
+
+- **Filament, baked light.** The sun and its shadows are drawn in real time. All other light comes from a lightmap for
+  what stands still and a grid of probes (second-order spherical harmonics) for what moves. Both keep two layers, the
+  sky's light and the sun's bounced light, so the sun's colour and strength can change without a new bake.
+- **Filament, one ambient light.** The same room with one ambient light for the whole scene, the usual cheap way.
+- **Path-traced reference.** Every pixel path traced on the graphics card. It shares only the sky's function with the
+  baker, so that the two agree is a check of both.
+- The template's own three techniques (forward PBR, Blinn-Phong, deferred + SSAO).
+
+## Results
+
+RMS error against the reference, in display values from 0 to 1, for the pictures' view at 1280 x 720 (RTX 3080, 2026-12-25):
+
+| | Error |
+|---|---|
+| Baked, 1024 paths a texel | 0.022 |
+| Baked, 256 paths a texel (the default) | 0.023 |
+| One ambient light, best level found (0.25) | 0.166 |
+| One ambient light, the open sky's level (1) | 0.348 |
+| Baked, without the balls | 0.014, mean difference under 0.001 |
+
+The last line is the baker's own error; much of it is noise, the reference's included. The rest of the baked picture's error
+is what the bake cannot know: the balls block part of the light, and the bake is made without them.
+
+Not measured: anything on a phone, or Filament's own GPU time. The lab's GPU timers do not see Filament's context; the
+CPU time of "Filament" includes waiting for its GPU work.
+
+Limits: boxes only, not turned; Lambert surfaces, no reflections; moving things cast no shadow in the baked light. A new
+sun direction, sky colour, wall colour or moved box needs a new bake, which runs in the background.
+
+## Build (Windows, Visual Studio with C++, CMake, Ninja)
+
+Filament is built from a local checkout at commit `4e2df5e24d745a332faacccd5dd10660f232e514`: by default
+`../GameEngine/resources/filament`, or set `-DAIF_FILAMENT_DIR=<folder>`. The first build compiles it, which is long.
+
+```
+cmd /c "tools\msvc.cmd cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release"
+cmd /c "tools\msvc.cmd cmake --build build"
+cmd /c "tools\msvc.cmd ctest --test-dir build -j 8 --output-on-failure"
+```
+
+The program is `build\bin\AI_Filament.exe`. The tests check the baker against answers worked out by hand, run every
+technique in a hidden window, and compare the baked picture with the reference.
+
+Switches for scripted pictures, besides the lab's own (`--technique`, `--compare`, `--save-view`, `--frames`, `--hidden`,
+...): `--samples <n>`, `--probe-spacing <m>`, `--no-smooth`, `--bounced-only`, `--ambient-level <x>`, `--no-balls`.
+
+## Code
+
+| Path | What it is |
+|---|---|
+| `src/bake/` | The baker: CPU only, no graphics API |
+| `src/filament_room.*` | The bridge to Filament: a shared OpenGL context, drawing into the lab's texture |
+| `src/techniques.cpp` | The three techniques, and baking in the background |
+| `src/room.*` | The test room |
+| `materials/`, `shaders/` | Filament materials; the lab's shaders, `reference.comp` among them |
+| `rimgui/` | A copy of R_ImGUI's kit, with one addition: `LabConfig::place_camera` |
