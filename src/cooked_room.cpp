@@ -212,7 +212,8 @@ CookedRoom from_bytes(const char *data, std::size_t size)
 	const std::size_t texels = within(room.width, 16384) && within(room.height, 16384) ? std::size_t(room.width) * std::size_t(room.height) : 0;
 	const bake::ProbeGrid &g = room.probes;
 	if (texels == 0 || room.sky.size() != texels || room.sun_bounced.size() != texels || room.both.size() != texels ||
-		room.charts.size() != room.room.boxes.size() * 6 || !within(g.nx, 1024) || !within(g.ny, 1024) || !within(g.nz, 1024) ||
+		room.charts.size() != room.room.boxes.size() * 6 || !within(g.nx, 1024) || !within(g.ny, 341) || // Three slabs of the grid's texture lie one above the other.
+		 !within(g.nz, 1024) ||
 		std::size_t(g.nx) * std::size_t(g.ny) * std::size_t(g.nz) != g.probes.size() || !(g.spacing > 0) || !(g.off_surface >= 0)) {
 		throw std::runtime_error("the cooked room does not add up");
 	}

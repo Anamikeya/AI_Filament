@@ -12,10 +12,13 @@ material {
         { type : float3, name : sunColor },
         { type : float, name : skyStrength },
         { type : sampler2d, name : lightmapSky },
+        { type : float4[8], name : occluders, precision : high },
+        { type : int, name : occluderCount },
         { type : sampler2d, name : lightmapSun }
     ]
 }
 fragment {
+#include "occlusion.glsl"
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         material.baseColor = vec4(materialParams.baseColor, 1.0);
@@ -24,6 +27,6 @@ fragment {
         highp vec2 uv = getUV1();
         vec3 light = texture(materialParams_lightmapSky, uv).rgb * materialParams.skyStrength
                    + texture(materialParams_lightmapSun, uv).rgb * materialParams.sunColor;
-        material.emissive = vec4(materialParams.baseColor * light, 1.0);
+        material.emissive = vec4(materialParams.baseColor * light * ballsLetThrough(getUserWorldPosition(), getWorldNormalVector()), 1.0);
     }
 }

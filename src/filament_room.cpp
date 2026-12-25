@@ -306,29 +306,35 @@ struct FilamentRoom::Impl {
 	// The grid for this bake, sun and sky. The two layers are added up here, so that the shader reads one.
 	void build_grid(const SceneView &scene, const bake::Baked &baked)
 	{
-		if (grid_light && grid_bake == baked.fingerprint && length(grid_sun - scene.sun) == 0 && grid_sky == scene.sky_strength) {
+		const bool same_bake = grid_light && grid_bake == baked.fingerprint;
+		if (same_bake && length(grid_sun - scene.sun) == 0 && grid_sky == scene.sky_strength) {
 			return;
 		}
-		destroy_grid_users();
-		destroy(grid_light);
-		grid = bake::light_grid(baked.probes, scene.sun, scene.sky_strength);
 		using filament::Texture;
+		grid = bake::light_grid(baked.probes, scene.sun, scene.sky_strength);
+		if (!grid.fits(Texture::getMaxTextureSize(*engine, Texture::Sampler::SAMPLER_3D))) {
+			throw std::runtime_error("the light grid is too large for this graphics card's 3D textures: use a larger probe spacing");
+		}
 		std::vector<fm::half4> light;
 		light.reserve(grid.light.size());
 		for (const auto &v : grid.light) {
 			light.push_back(fm::half4(fm::float4{v[0], v[1], v[2], v[3]}));
 		}
-		grid_light = Texture::Builder()
-						 .width(std::uint32_t(grid.nx))
-						 .height(std::uint32_t(grid.ny))
-						 .depth(std::uint32_t(grid.nz * 3))
-						 .levels(1)
-						 .sampler(Texture::Sampler::SAMPLER_3D)
-						 .format(Texture::InternalFormat::RGBA16F)
-						 .build(*engine);
-		grid_light->setImage(*engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny), std::uint32_t(grid.nz * 3),
-			hand_over<Texture::PixelBufferDescriptor>(std::move(light), Texture::Format::RGBA, Texture::Type::HALF));
 		grid.light.clear();
+		if (!same_bake) { // A new sun or sky only fills the texture anew.
+			destroy_grid_users();
+			destroy(grid_light);
+			grid_light = Texture::Builder()
+							 .width(std::uint32_t(grid.nx))
+							 .height(std::uint32_t(grid.ny * 3))
+							 .depth(std::uint32_t(grid.nz))
+							 .levels(1)
+							 .sampler(Texture::Sampler::SAMPLER_3D)
+							 .format(Texture::InternalFormat::RGBA16F)
+							 .build(*engine);
+		}
+		grid_light->setImage(*engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny * 3), std::uint32_t(grid.nz),
+			hand_over<Texture::PixelBufferDescriptor>(std::move(light), Texture::Format::RGBA, Texture::Type::HALF));
 		grid_bake = baked.fingerprint;
 		grid_sun = scene.sun;
 		grid_sky = scene.sky_strength;
@@ -586,9 +592,23 @@ void FilamentRoom::draw(rimgui::rt::Frame &frame, const SceneView &scene, const 
 		}
 	}
 	p.match_balls(v, scene.balls.size(), lighting == Lighting::OneLight ? p.ambient_material : p.probe_material);
+	// What the baked light does not know of: the balls, as the materials' occlusion.glsl takes them.
+	fm::float4 occluders[8]{};
+	const int occluder_count = options.ball_shadows ? int(std::min(scene.balls.size(), std::size_t(8))) : 0;
+	for (int i = 0; i < occluder_count; ++i) {
+		const Ball &ball = scene.balls[std::size_t(i)];
+		occluders[i] = {ball.centre.x, ball.centre.y, ball.centre.z, ball.radius};
+	}
+	const auto set_occluders = [&](filament::MaterialInstance &m) {
+		if (lighting != Lighting::OneLight) {
+			m.setParameter("occluders", occluders, 8);
+			m.setParameter("occluderCount", occluder_count);
+		}
+	};
 	for (std::size_t i = 0; i < v.boxes.size(); ++i) {
 		filament::MaterialInstance &m = *v.boxes[i].material;
 		m.setParameter("baseColor", to_filament(scene.room.boxes[i].albedo));
+		set_occluders(m);
 		if (use_bake) {
 			m.setParameter("sunColor", to_filament(scene.sun));
 			m.setParameter("skyStrength", scene.sky_strength);
@@ -601,6 +621,7 @@ void FilamentRoom::draw(rimgui::rt::Frame &frame, const SceneView &scene, const 
 			fm::mat4f::translation(to_filament(ball.centre)) * fm::mat4f::scaling(ball.radius * 2));
 		filament::MaterialInstance &m = *v.balls[i].material;
 		m.setParameter("baseColor", to_filament(ball.albedo));
+		set_occluders(m);
 		if (use_bake || use_grid) {
 			const bake::Probe light = baked.probes.sample(scene.room, ball.centre);
 			fm::float3 sh[9];

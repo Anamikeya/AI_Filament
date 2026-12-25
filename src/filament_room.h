@@ -23,6 +23,7 @@ struct DrawOptions {
 	int cascades = 3;
 	int msaa = 4;
 	rimgui::rt::vec3 ambient_level{1, 1, 1}; // Of the one ambient light, by channel, as a level's author would set it.
+	bool ball_shadows = true; // Baked light is dimmed where a ball is in its way.
 };
 
 class FilamentRoom {

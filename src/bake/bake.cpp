@@ -292,13 +292,56 @@ void fill_hidden(Lightmap &map, const Chart &c, std::vector<char> &lit)
 		}
 		again = hidden && !filled.empty();
 	}
-	// The border repeats the edge.
+}
+
+// The border repeats the edge.
+void repeat_edges(Lightmap &map, const Chart &c)
+{
+	const auto at = [&](int x, int y) { return std::size_t(c.y + y) * std::size_t(map.width) + std::size_t(c.x + x); };
 	for (int y = -1; y <= c.height; ++y) {
 		for (int x = -1; x <= c.width; ++x) {
 			if (x < 0 || y < 0 || x == c.width || y == c.height) {
 				const std::size_t from = at(std::clamp(x, 0, c.width - 1), std::clamp(y, 0, c.height - 1));
 				map.sky[at(x, y)] = map.sky[from];
 				map.sun[at(x, y)] = map.sun[from];
+			}
+		}
+	}
+}
+
+// Where the faces of two boxes lie in one plane and touch, as the parts of a wall round a window do, their charts were baked
+// and smoothed apart, and a line shows between them. Each texel on a chart's edge takes the mean of itself and of the other
+// chart at the same place.
+void stitch(Lightmap &map, const Room &room)
+{
+	const std::vector<vec3> sky = map.sky, sun = map.sun;
+	for (const Chart &a : map.charts) {
+		const Face mine = face_of(room.boxes[std::size_t(a.box)], a.face);
+		for (const Chart &b : map.charts) {
+			const Face other = face_of(room.boxes[std::size_t(b.box)], b.face);
+			if (a.box == b.box || a.face != b.face || std::fabs(dot(other.origin - mine.origin, mine.normal)) > 1e-4f) {
+				continue;
+			}
+			for (int y = 0; y < a.height; ++y) {
+				for (int x = 0; x < a.width; x += (y == 0 || y == a.height - 1) ? 1 : std::max(a.width - 1, 1)) {
+					const vec3 point = mine.origin + mine.edge_u * (float(x) / float(a.width - 1)) + mine.edge_v * (float(y) / float(a.height - 1));
+					const float u = dot(point - other.origin, other.edge_u) / dot(other.edge_u, other.edge_u);
+					const float v = dot(point - other.origin, other.edge_v) / dot(other.edge_v, other.edge_v);
+					constexpr float slack = 1e-3f;
+					if (u < -slack || v < -slack || u > 1 + slack || v > 1 + slack) {
+						continue;
+					}
+					const float fx = std::clamp(u, 0.0f, 1.0f) * float(b.width - 1), fy = std::clamp(v, 0.0f, 1.0f) * float(b.height - 1);
+					const int x0 = std::min(int(fx), b.width - 2), y0 = std::min(int(fy), b.height - 2);
+					const float tx = fx - float(x0), ty = fy - float(y0);
+					const auto theirs = [&](const std::vector<vec3> &layer) {
+						const auto at = [&](int i, int j) { return layer[std::size_t(b.y + y0 + j) * std::size_t(map.width) + std::size_t(b.x + x0 + i)]; };
+						return (at(0, 0) * (1 - tx) + at(1, 0) * tx) * (1 - ty) + (at(0, 1) * (1 - tx) + at(1, 1) * tx) * ty;
+					};
+					const std::size_t texel = std::size_t(a.y + y) * std::size_t(map.width) + std::size_t(a.x + x);
+					map.sky[texel] = (sky[texel] + theirs(sky)) * 0.5f;
+					map.sun[texel] = (sun[texel] + theirs(sun)) * 0.5f;
+				}
 			}
 		}
 	}
@@ -614,14 +657,19 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 	if (!texels_done) {
 		return out;
 	}
+	std::vector<char> filled = lit; // `lit` stays what has light of its own.
 	parallel(int(map.charts.size()), threads, nullptr, [&](int i) {
 		const Chart &c = map.charts[std::size_t(i)];
 		if (options.smooth) {
 			smooth_noise(map, c, lit, map.sky, sky_variance);
 			smooth_noise(map, c, lit, map.sun, sun_variance);
 		}
-		fill_hidden(map, c, lit);
+		fill_hidden(map, c, filled);
 	});
+	stitch(map, room);
+	for (const Chart &c : map.charts) {
+		repeat_edges(map, c);
+	}
 
 	const int probe_side = square_root(options.probe_samples);
 	const bool probes_done = parallel(int(grid.probes.size()), threads, cancel, [&](int i) {

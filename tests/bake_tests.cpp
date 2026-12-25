@@ -164,15 +164,15 @@ void probe_leak_case()
 	check(evaluate(outside.sky, {-1, 0, 0}).x > 0.5f, "light in front of it");
 }
 
-// How far the grid's light is from the lightmap's over every texel that lies free, as a part of the light there is; and
-// the brightest it makes a face that is dark.
+// How far the grid's light is from the lightmap's, for a sun and a sky's strength, over every texel that lies free and all
+// three colours, as a part of the light there is; the same on one face alone; and the brightest it makes that face.
 struct GridError {
-	float overall = 0, on_dark = 0;
+	float overall = 0, on_face = 0, brightest = 0, sun_part = 0;
 };
-GridError grid_error(const Room &room, const Baked &b, int dark_box, int dark_face)
+GridError grid_error(const Room &room, const Baked &b, vec3 sun, float sky_strength, int box, int face_index)
 {
-	const LightGrid grid = light_grid(b.probes, {0, 0, 0}, 1);
-	double squares = 0, light = 0;
+	const LightGrid grid = light_grid(b.probes, sun, sky_strength);
+	double squares = 0, light = 0, face_squares = 0, face_light = 0, from_sun = 0;
 	GridError out;
 	for (const Chart &c : b.lightmap.charts) {
 		const Face face = face_of(room.boxes[std::size_t(c.box)], c.face);
@@ -182,17 +182,23 @@ GridError grid_error(const Room &room, const Baked &b, int dark_box, int dark_fa
 				if (room.inside_a_box(at + face.normal * 1e-3f)) {
 					continue;
 				}
-				const float baked = b.lightmap.sky[std::size_t(c.y + y) * std::size_t(b.lightmap.width) + std::size_t(c.x + x)].x;
-				const float found = look_up(grid, at, face.normal).x;
-				squares += double(found - baked) * double(found - baked);
-				light += double(baked) * double(baked);
-				if (c.box == dark_box && c.face == dark_face) {
-					out.on_dark = std::max(out.on_dark, found);
+				const std::size_t texel = std::size_t(c.y + y) * std::size_t(b.lightmap.width) + std::size_t(c.x + x);
+				const vec3 baked = b.lightmap.sky[texel] * sky_strength + b.lightmap.sun[texel] * sun;
+				const vec3 found = look_up(grid, at, face.normal), off = found - baked;
+				squares += double(dot(off, off));
+				light += double(dot(baked, baked));
+				from_sun += double(dot(b.lightmap.sun[texel] * sun, b.lightmap.sun[texel] * sun));
+				if (c.box == box && c.face == face_index) {
+					face_squares += double(dot(off, off));
+					face_light += double(dot(baked, baked));
+					out.brightest = std::max({out.brightest, found.x, found.y, found.z});
 				}
 			}
 		}
 	}
 	out.overall = float(std::sqrt(squares / light));
+	out.on_face = face_light > 0 ? float(std::sqrt(face_squares / face_light)) : 0;
+	out.sun_part = float(std::sqrt(from_sun / light));
 	return out;
 }
 
@@ -211,13 +217,61 @@ void light_grid_case()
 	Options as_they_are = fitted;
 	as_they_are.grid_fit = false;
 	const int wall = 2, inner_face = 0; // The left wall's side towards the inside.
-	const GridError with = grid_error(room, bake(room, fitted), wall, inner_face), without = grid_error(room, bake(room, as_they_are), wall, inner_face);
+	const GridError with = grid_error(room, bake(room, fitted), {0, 0, 0}, 1, wall, inner_face);
+	const GridError without = grid_error(room, bake(room, as_they_are), {0, 0, 0}, 1, wall, inner_face);
 	std::printf("fitted: off by %.3f of the light, %.3f on the dark side of a wall; the probes as they are: %.3f and %.3f\n", double(with.overall),
-		double(with.on_dark), double(without.overall), double(without.on_dark));
+		double(with.brightest), double(without.overall), double(without.brightest));
 	check(with.overall < 0.05f, "the fitted grid gives the lightmap's light back");
-	check(with.on_dark < 0.03f, "no light comes through the wall");
-	check(without.on_dark > 0.15f && without.overall > 5 * with.overall, "the probes as they are leak, so the test can tell");
+	check(with.brightest < 0.03f, "no light comes through the wall");
+	check(without.brightest > 0.15f && without.overall > 5 * with.overall, "the probes as they are leak, so the test can tell");
 	check(fingerprint(room, fitted) != fingerprint(room, as_they_are), "fitting is part of the fingerprint");
+}
+
+// The same with a sun that bounces off a coloured floor, a sky of colours and strengths other than 1: both layers and all
+// three colours. A thin slab lies on the floor: the floor's texels under it hold no light of their own, and must not count.
+void light_grid_sun_case()
+{
+	Room room;
+	room.boxes = {{{-2, -0.2f, -2}, {2, 0, 2}, {0.6f, 0.3f, 0.1f}}, {{-2, 0, -2.2f}, {2, 2, -2}, {0.7f, 0.7f, 0.7f}}, {{-1, 0, -1}, {0.5f, 0.1f, 0.5f}, {0.2f, 0.5f, 0.7f}}};
+	room.sun_direction = normalize({0.3f, 1, 0.5f});
+	Options o = quick();
+	o.texels_per_metre = 8;
+	o.probe_spacing = 0.5f;
+	const Baked b = bake(room, o);
+	const int slab = 2, top = 2;
+	const GridError e = grid_error(room, b, {3, 2, 1}, 0.7f, slab, top);
+	std::printf("off by %.3f of the light, of which the sun's bounce is %.3f; on the slab's top %.3f\n", double(e.overall), double(e.sun_part), double(e.on_face));
+	check(e.sun_part > 0.1f, "the sun's bounce is a real part of the light");
+	check(e.overall < 0.08f, "sky and sun, in three colours");
+	check(e.on_face < 0.08f, "the top of a slab thinner than the lookup's distance");
+	// One layer alone, so that neither can hide behind the other.
+	check(grid_error(room, b, {3, 2, 1}, 0, slab, top).overall < 0.15f, "the sun's layer alone");
+}
+
+// Two boxes that make one wall: along the line where they meet, both charts hold the same light, so no line shows.
+void stitch_case()
+{
+	Room room;
+	const vec3 a{0.5f, 0.5f, 0.5f};
+	room.boxes = {{{0, 0, 0}, {2, 1, 0.2f}, a}, {{0, 1, 0}, {2, 3, 0.2f}, a}, {{-1, -0.2f, -1}, {3, 0, 3}, {0.7f, 0.2f, 0.2f}}};
+	room.sky = white_sky();
+	Options o = quick();
+	o.samples = 16; // Noisy, so that charts baked apart would differ.
+	const Lightmap map = bake(room, o).lightmap;
+	const int towards_z = 4;
+	const Chart &lower = map.charts[std::size_t(0 * 6 + towards_z)], &upper = map.charts[std::size_t(1 * 6 + towards_z)];
+	check(lower.width == upper.width, "the two charts are as wide");
+	float apart = 0, along = 0;
+	for (int x = 0; x < lower.width && x < upper.width; ++x) {
+		const vec3 below = map.sky[std::size_t(lower.y + lower.height - 1) * std::size_t(map.width) + std::size_t(lower.x + x)];
+		const vec3 above = map.sky[std::size_t(upper.y) * std::size_t(map.width) + std::size_t(upper.x + x)];
+		const vec3 inside = map.sky[std::size_t(upper.y + 1) * std::size_t(map.width) + std::size_t(upper.x + x)];
+		apart = std::max(apart, std::fabs(below.x - above.x));
+		along = std::max(along, std::fabs(inside.x - above.x));
+	}
+	std::printf("across the line %.5f, beside it %.5f\n", double(apart), double(along));
+	check(apart < 1e-4f, "the charts agree where they meet");
+	check(along > 10 * apart, "and differ elsewhere, so the test can tell");
 }
 
 // Charts, with their borders, do not overlap and stay inside the map.
@@ -253,12 +307,24 @@ void repeatable_case()
 	room.sun_direction = normalize({1, 1, 0.5f});
 	Options one = quick(), many = quick();
 	one.samples = many.samples = 64;
+	one.probe_spacing = many.probe_spacing = 0.5f;
 	one.threads = 1;
 	many.threads = 7;
 	const Baked a = bake(room, one), b = bake(room, many);
 	check(a.lightmap.sky.size() == b.lightmap.sky.size() && std::memcmp(a.lightmap.sky.data(), b.lightmap.sky.data(), a.lightmap.sky.size() * sizeof(vec3)) == 0, "the sky layer differs");
 	check(std::memcmp(a.lightmap.sun.data(), b.lightmap.sun.data(), a.lightmap.sun.size() * sizeof(vec3)) == 0, "the sun layer differs");
 	check(a.fingerprint == b.fingerprint, "threads must not change the fingerprint");
+	// The probes and the fit made of them, value by value (a Probe has padding, which may differ).
+	bool same = a.probes.probes.size() == b.probes.probes.size() && a.probes.fitted.size() == b.probes.fitted.size() && a.probes.fitted.size() == a.probes.probes.size();
+	bool fitted = false;
+	for (std::size_t i = 0; same && i < a.probes.probes.size(); ++i) {
+		const Probe &p = a.probes.probes[i], &q = b.probes.probes[i], &f = a.probes.fitted[i], &g = b.probes.fitted[i];
+		same = std::memcmp(p.sky.data(), q.sky.data(), sizeof p.sky) == 0 && std::memcmp(p.sun.data(), q.sun.data(), sizeof p.sun) == 0 &&
+			   std::memcmp(f.sky.data(), g.sky.data(), sizeof f.sky) == 0 && std::memcmp(f.sun.data(), g.sun.data(), sizeof f.sun) == 0;
+		fitted = fitted || std::memcmp(f.sun.data(), p.sun.data(), sizeof f.sun) != 0;
+	}
+	check(same, "the probes or their fit differ with the number of threads");
+	check(fitted && a.probes.nz >= 4, "the fit ran, over several slices");
 	room.boxes[0].albedo.x = 0.61f;
 	check(fingerprint(room, one) != a.fingerprint, "a changed colour needs a new fingerprint");
 	const std::atomic<bool> cancel = true;
@@ -282,7 +348,7 @@ int main(int argc, char **argv)
 		const char *name;
 		void (*run)();
 	} cases[]{{"open_sky", open_sky_case}, {"furnace", furnace_case}, {"closed_box", closed_box_case}, {"sun_bounce", sun_bounce_case},
-		{"harmonics", harmonics_case}, {"probe_leak", probe_leak_case}, {"light_grid", light_grid_case}, {"packing", packing_case}, {"repeatable", repeatable_case}};
+		{"harmonics", harmonics_case}, {"probe_leak", probe_leak_case}, {"light_grid", light_grid_case}, {"light_grid_sun", light_grid_sun_case}, {"stitch", stitch_case}, {"packing", packing_case}, {"repeatable", repeatable_case}};
 	int ran = 0;
 	for (const auto &c : cases) {
 		if (argc < 2 || std::string(argv[1]) == c.name) {

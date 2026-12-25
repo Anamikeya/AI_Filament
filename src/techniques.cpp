@@ -160,6 +160,7 @@ struct Shared {
 		s.value("cascades", options.cascades);
 		s.value("msaa", options.msaa);
 		s.value("ambient_level", options.ambient_level);
+		s.value("ball_shadows", options.ball_shadows);
 		s.value("grid_fit", baker.options.grid_fit);
 		s.value("grid_off_surface", baker.options.grid_off_surface);
 		s.value("smooth", baker.options.smooth);
@@ -208,6 +209,10 @@ public:
 		DrawOptions &o = shared_->options;
 		ImGui::Checkbox("The sun's direct light", &o.sun);
 		ImGui::SetItemTooltip("Off, only the light that has bounced or come from the sky is left. Shared with the other techniques.");
+		if (lighting_ != Lighting::OneLight) {
+			ImGui::Checkbox("Balls dim the baked light near them", &o.ball_shadows);
+			ImGui::SetItemTooltip("The bake is made without what moves. Each ball takes away the part of the light it covers, as if light came evenly from all sides.");
+		}
 		ImGui::SliderInt("Shadow map", &o.shadow_map, 256, 2048, "%d px", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderInt("Cascades", &o.cascades, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp);
 		int msaa = o.msaa == 4 ? 2 : o.msaa == 2 ? 1 : 0;
@@ -430,6 +435,8 @@ void add_techniques(Lab &lab, int argc, char **argv)
 			set([&bake, n = std::clamp(std::atoi(argv[++i]), 1, 65536)] { bake.samples = n; });
 		} else if (arg == "--off-surface" && more) {
 			set([&bake, x = std::clamp(float(std::atof(argv[++i])), 0.0f, 0.5f)] { bake.grid_off_surface = x; });
+		} else if (arg == "--no-ball-shadows") {
+			set([&options] { options.ball_shadows = false; });
 		} else if (arg == "--no-fit") {
 			set([&bake] { bake.grid_fit = false; });
 		} else if (arg == "--probe-shift" && more) {

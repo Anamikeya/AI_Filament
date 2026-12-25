@@ -19,9 +19,15 @@ struct LightGrid {
 	float spacing = 1;
 	int nx = 0, ny = 0, nz = 0;
 	float off_surface = 0; // Metres from a surface, along its normal, to where its light is looked up.
-	// Three slabs of nx * ny * nz texels one after another along z: red, green and blue, each as two bands of harmonics,
-	// (constant, y, z, x).
+	// A texture of nx by 3 ny by nz texels: three slabs one above the other, red, green and blue, each as two bands of
+	// harmonics, (constant, y, z, x). Upwards, because levels are wide and not tall, and a texture's sides are limited.
 	std::vector<std::array<float, 4>> light;
+	std::size_t texel(int x, int y, int z, int colour) const
+	{
+		return std::size_t(x) + std::size_t(nx) * (std::size_t(y + ny * colour) + std::size_t(3 * ny) * std::size_t(z));
+	}
+	// Whether a graphics card whose 3D textures may be `limit` texels a side can hold it.
+	bool fits(std::size_t limit) const { return std::size_t(nx) <= limit && std::size_t(ny) * 3 <= limit && std::size_t(nz) <= limit; }
 };
 
 // Makes ProbeGrid::fitted. `lit`: which texels hold light of their own. False when cancelled.

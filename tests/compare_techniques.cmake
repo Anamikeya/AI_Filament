@@ -20,14 +20,14 @@ shoot(baked_still "Filament, baked light" 2 --no-balls)
 compare(baked_still reference_still 0.025 --max-mean 0.002)
 shoot(reference "Path-traced reference" 600)
 shoot(baked "Filament, baked light" 2)
-compare(baked reference 0.035)
+compare(baked reference 0.03) # With the balls' own shadows in the baked light; 0.035 without them.
 # The grid that every pixel reads, in place of the lightmap, within the same limits.
 shoot(grid_still "Filament, light grid" 2 --no-balls)
 compare(grid_still reference_still 0.025 --max-mean 0.002)
 shoot(grid "Filament, light grid" 2)
-compare(grid reference 0.035)
+compare(grid reference 0.03)
 # The room behind the partition, which only bounced light reaches: leaks through its 20 cm walls would show here.
 set(back --look 2.6,1.7,-1.7,-1.5,1,-3.4)
 shoot(reference_back "Path-traced reference" 600 ${back})
 shoot(grid_back "Filament, light grid" 2 ${back})
-compare(grid_back reference_back 0.022)
+compare(grid_back reference_back 0.02)

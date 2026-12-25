@@ -67,6 +67,7 @@ endif()
 # aif_add_materials(<target> <file.mat>...): compiled by matc into materials/ beside the program.
 function(aif_add_materials target)
 	set(_out)
+	file(GLOB _parts CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/materials/*.glsl") # What the materials include.
 	foreach(_mat IN LISTS ARGN)
 		get_filename_component(_name "${_mat}" NAME_WE)
 		get_filename_component(_src "${_mat}" ABSOLUTE)
@@ -74,7 +75,7 @@ function(aif_add_materials target)
 		add_custom_command(OUTPUT "${_filamat}"
 			COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin/materials"
 			COMMAND "${AIF_MATC}" -p ${AIF_MATC_PLATFORM} -a opengl -o "${_filamat}" "${_src}"
-			DEPENDS ${AIF_MATC} "${_src}" VERBATIM)
+			DEPENDS ${AIF_MATC} "${_src}" ${_parts} VERBATIM)
 		list(APPEND _out "${_filamat}")
 	endforeach()
 	add_custom_target(${target}_materials DEPENDS ${_out})

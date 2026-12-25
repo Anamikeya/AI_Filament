@@ -40,7 +40,8 @@ struct Test {
 	RenderTarget output{{Format::RGBA16F}, true};
 	OrbitCamera camera;
 
-	void draw(int width, int height, const SceneView &scene, const bake::Baked &baked, Lighting lighting, const char *what)
+	// The red in the middle.
+	float draw(int width, int height, const SceneView &scene, const bake::Baked &baked, Lighting lighting, const char *what, const DrawOptions &options = {})
 	{
 		output.resize(width, height);
 		Frame f;
@@ -50,7 +51,7 @@ struct Test {
 		f.view = camera.view();
 		f.projection = camera.projection(float(width) / float(height));
 		f.output = &output;
-		room.draw(f, scene, baked, lighting, {});
+		room.draw(f, scene, baked, lighting, options);
 		float pixel[4]{};
 		middle(output, pixel);
 		if (!(std::fabs(pixel[3] - 1) < 0.01f && pixel[0] > 0.01f)) {
@@ -58,6 +59,7 @@ struct Test {
 				std::printf("FAILED: %s, %d x %d: the middle is %.3f, alpha %.3f\n", what, width, height, double(pixel[0]), double(pixel[3]));
 			}
 		}
+		return pixel[0];
 	}
 };
 
@@ -94,6 +96,27 @@ void run()
 	for (int i = 0; i < 12; ++i) {
 		suns.sun = {float(1 + i % 3), 1, 1};
 		t.draw(i % 2 ? 320 : 256, 200, suns, baked, i % 4 == 3 ? Lighting::Baked : Lighting::Grid, "the grid, for changing suns");
+	}
+	// What the grid holds reaches the picture: without the sun's own light, twice the sky gives twice the light, from a
+	// texture that is filled anew and not made anew.
+	{
+		bake::Options fine = quick;
+		fine.samples = 64;
+		fine.probe_samples = 256;
+		fine.probe_spacing = 0.5f;
+		const bake::Baked fine_baked = bake::bake(scene.room, fine);
+		DrawOptions no_sun;
+		no_sun.sun = false;
+		SceneView skies = scene;
+		const float once = t.draw(256, 200, skies, fine_baked, Lighting::Grid, "the grid, sky 1", no_sun);
+		skies.sky_strength = 2;
+		const float twice = t.draw(256, 200, skies, fine_baked, Lighting::Grid, "the grid, sky 2", no_sun);
+		const float lightmap = t.draw(256, 200, skies, fine_baked, Lighting::Baked, "the lightmap, sky 2", no_sun);
+		std::printf("the grid's middle: %.4f, with twice the sky %.4f; the lightmap's %.4f\n", double(once), double(twice), double(lightmap));
+		if (!(std::fabs(twice / once - 2) < 0.02f && std::fabs(twice / lightmap - 1) < 0.15f)) {
+			std::printf("FAILED: the grid's light does not follow the sky, or is not the lightmap's\n");
+			++failures;
+		}
 	}
 	// Each size takes about 50 MB in Filament. A hundred that were kept would take 5 GB.
 	const int before = free_memory_mb();

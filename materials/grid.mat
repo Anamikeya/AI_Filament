@@ -10,14 +10,18 @@ material {
         { type : float3, name : gridSize, precision : high },
         { type : float, name : gridSpacing, precision : high },
         { type : float, name : gridOffSurface },
-        { type : sampler3d, name : light, precision : medium }
+        { type : float4[8], name : occluders, precision : high },
+        { type : int, name : occluderCount },
+        { type : sampler3d, name : light, precision : high }
     ]
 }
 fragment {
-    // One colour's average, and its direction in xyz. Half a texel is always kept from the next slab.
-    vec4 slab(highp vec3 at, float which) {
+#include "occlusion.glsl"
+    // One colour's average, and its direction in xyz: the slabs lie one above the other, and half a texel is always kept
+    // from the next. All in high precision: the parts are large beside their sum where a wall has light on one side only.
+    highp vec4 slab(highp vec3 at, highp float which) {
         highp vec3 size = materialParams.gridSize;
-        return texture(materialParams_light, vec3((at.xy + 0.5) / size.xy, (at.z + 0.5 + which * size.z) / (size.z * 3.0)));
+        return texture(materialParams_light, vec3((at.x + 0.5) / size.x, (at.y + 0.5 + which * size.y) / (size.y * 3.0), (at.z + 0.5) / size.z));
     }
 
     void material(inout MaterialInputs material) {
@@ -28,8 +32,8 @@ fragment {
         vec3 n = getWorldNormalVector();
         highp vec3 from = getUserWorldPosition() + n * materialParams.gridOffSurface - materialParams.gridOrigin;
         highp vec3 at = clamp(from / materialParams.gridSpacing, vec3(0.0), materialParams.gridSize - 1.0);
-        vec4 facing = vec4(1.0, n.yzx);
-        vec3 light = max(vec3(dot(slab(at, 0.0), facing), dot(slab(at, 1.0), facing), dot(slab(at, 2.0), facing)), 0.0);
-        material.emissive = vec4(materialParams.baseColor * light, 1.0);
+        highp vec4 facing = vec4(1.0, n.yzx);
+        highp vec3 light = max(vec3(dot(slab(at, 0.0), facing), dot(slab(at, 1.0), facing), dot(slab(at, 2.0), facing)), 0.0);
+        material.emissive = vec4(materialParams.baseColor * light * ballsLetThrough(getUserWorldPosition(), getWorldNormalVector()), 1.0);
     }
 }

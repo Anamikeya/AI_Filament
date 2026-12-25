@@ -45,9 +45,9 @@ struct Room {
 
 struct Options {
 	float texels_per_metre = 12;
-	int samples = 256;        // Paths a texel; rounded down to the square of an even number.
+	int samples = 512;        // Paths a texel; rounded down to the square of an even number.
 	bool smooth = true;       // Average neighbouring texels whose difference is no more than their noise.
-	int probe_samples = 4096; // Paths a probe; rounded down to a square number.
+	int probe_samples = 1024; // Paths a probe; rounded down to a square number.
 	int bounces = 8;
 	float probe_spacing = 0.5f;
 	vec3 probe_shift{0, 0, 0}; // Moves the grid by parts of the spacing, 0 to 1: where walls fall between probes is luck.

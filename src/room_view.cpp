@@ -247,6 +247,9 @@ struct RoomView::Impl {
 	{
 		using filament::Texture;
 		grid = bake::light_grid(room.probes, room.sun, room.sky_strength);
+		if (!grid.fits(Texture::getMaxTextureSize(engine, Texture::Sampler::SAMPLER_3D))) {
+			throw std::runtime_error("the room's light grid is too large for this graphics card's 3D textures");
+		}
 		std::vector<fm::half4> texels;
 		texels.reserve(grid.light.size());
 		for (const auto &v : grid.light) {
@@ -255,13 +258,13 @@ struct RoomView::Impl {
 		grid.light.clear();
 		grid_light = Texture::Builder()
 						 .width(std::uint32_t(grid.nx))
-						 .height(std::uint32_t(grid.ny))
-						 .depth(std::uint32_t(grid.nz * 3))
+						 .height(std::uint32_t(grid.ny * 3))
+						 .depth(std::uint32_t(grid.nz))
 						 .levels(1)
 						 .sampler(Texture::Sampler::SAMPLER_3D)
 						 .format(Texture::InternalFormat::RGBA16F)
 						 .build(engine);
-		grid_light->setImage(engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny), std::uint32_t(grid.nz * 3),
+		grid_light->setImage(engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny * 3), std::uint32_t(grid.nz),
 			hand_over<Texture::PixelBufferDescriptor>(std::move(texels), Texture::Format::RGBA, Texture::Type::HALF));
 	}
 
@@ -384,6 +387,29 @@ struct RoomView::Impl {
 			transforms.setTransform(transforms.getInstance(d.entity), fm::mat4f::translation(to_filament(ball.centre)) * fm::mat4f::scaling(ball.radius * 2));
 			if (is_baked(Look(l))) {
 				d.material->setParameter("harmonics", sh, 9);
+			}
+		}
+		set_occluders();
+	}
+
+	// The balls, for the baked light they keep from what is near them (materials/occlusion.glsl).
+	void set_occluders()
+	{
+		fm::float4 occluders[8]{};
+		const int count = int(std::min(room.balls.size(), std::size_t(8)));
+		for (int i = 0; i < count; ++i) {
+			const Ball &ball = room.balls[std::size_t(i)];
+			occluders[i] = {ball.centre.x, ball.centre.y, ball.centre.z, ball.radius};
+		}
+		for (int l = 0; l < look_count; ++l) {
+			if (!is_baked(Look(l))) {
+				continue;
+			}
+			for (const auto *things : {&sets[std::size_t(l)].boxes, &sets[std::size_t(l)].balls}) {
+				for (const Drawn &d : *things) {
+					d.material->setParameter("occluders", occluders, 8);
+					d.material->setParameter("occluderCount", count);
+				}
 			}
 		}
 	}

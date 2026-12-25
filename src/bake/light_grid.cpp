@@ -321,9 +321,10 @@ LightGrid light_grid(const ProbeGrid &grid, vec3 sun, float sky_strength)
 	const std::size_t count = grid.fitted.size();
 	out.light.resize(count * 3);
 	for (std::size_t i = 0; i < count; ++i) {
+		const int x = int(i % std::size_t(grid.nx)), y = int(i / std::size_t(grid.nx) % std::size_t(grid.ny)), z = int(i / std::size_t(grid.nx) / std::size_t(grid.ny));
 		for (std::size_t c = 0; c < coefficients; ++c) {
 			const vec3 v = grid.fitted[i].sky[c] * sky_strength + grid.fitted[i].sun[c] * sun;
-			out.light[i][c] = v.x, out.light[i + count][c] = v.y, out.light[i + 2 * count][c] = v.z;
+			out.light[out.texel(x, y, z, 0)][c] = v.x, out.light[out.texel(x, y, z, 1)][c] = v.y, out.light[out.texel(x, y, z, 2)][c] = v.z;
 		}
 	}
 	return out;
@@ -341,15 +342,13 @@ vec3 look_up(const LightGrid &grid, vec3 point, vec3 normal)
 		cell[a] = std::clamp(int(inside), 0, std::max(size[a] - 2, 0));
 		in[a] = inside - float(cell[a]);
 	}
-	const std::size_t count = std::size_t(grid.nx) * std::size_t(grid.ny) * std::size_t(grid.nz);
 	float light[3]{};
 	for (int c = 0; c < 8; ++c) {
 		const int x = std::min(cell[0] + (c & 1), grid.nx - 1), y = std::min(cell[1] + (c >> 1 & 1), grid.ny - 1), z = std::min(cell[2] + (c >> 2 & 1), grid.nz - 1);
 		const float w = ((c & 1) ? in[0] : 1 - in[0]) * ((c & 2) ? in[1] : 1 - in[1]) * ((c & 4) ? in[2] : 1 - in[2]);
-		const auto texel = std::size_t(x + grid.nx * (y + grid.ny * z));
-		for (std::size_t colour = 0; colour < 3; ++colour) {
+		for (int colour = 0; colour < 3; ++colour) {
 			for (std::size_t k = 0; k < 4; ++k) {
-				light[colour] += w * grid.light[texel + count * colour][k] * facing[k];
+				light[colour] += w * grid.light[grid.texel(x, y, z, colour)][k] * facing[k];
 			}
 		}
 	}

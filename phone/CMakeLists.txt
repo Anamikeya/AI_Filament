@@ -22,11 +22,12 @@ add_custom_command(OUTPUT "${_assets}/test.room"
 	COMMAND "${_cook}" "${_assets}/test.room"
 	DEPENDS "${_cook}" VERBATIM)
 set(_files "${_assets}/test.room")
+file(GLOB _parts CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/materials/*.glsl")
 foreach(_name ambient baked baked_one probe grid)
 	add_custom_command(OUTPUT "${_assets}/materials/${_name}.filamat"
 		COMMAND ${CMAKE_COMMAND} -E make_directory "${_assets}/materials"
 		COMMAND "${AIF_MATC}" -p ${AIF_MATC_PLATFORM} -a opengl -o "${_assets}/materials/${_name}.filamat" "${CMAKE_SOURCE_DIR}/materials/${_name}.mat"
-		DEPENDS "${AIF_MATC}" "${CMAKE_SOURCE_DIR}/materials/${_name}.mat" VERBATIM)
+		DEPENDS "${AIF_MATC}" "${CMAKE_SOURCE_DIR}/materials/${_name}.mat" ${_parts} VERBATIM)
 	list(APPEND _files "${_assets}/materials/${_name}.filamat")
 endforeach()
 
