@@ -72,7 +72,9 @@ arc, from one horizon over the zenith to the other, and the layer for any height
   take 2.5 times as long as one (18.6 s against 7.3 s for the whole run here).
 - **Cost when the sun moves:** two layers are added up on the processor and the same textures are filled anew, the grid's
   (280 KB here) and the lightmap's sun layer. Nothing changes in what a pixel does.
-- **Memory:** one sun layer a height is kept beside what is drawn: for the grid 140 KB a height here.
+- **Memory:** one sun layer a height is kept beside what is drawn. As kept now (whole floats, nine coefficients, as seen
+  and as fitted) that is 2.5 MB a height for this room's probes, and 12 bytes a lightmap texel; packed as the grid's texture
+  is, it would be about 190 KB a height. Not packed yet.
 - **How close it is** (RMS error against the reference path traced for that sun, light grid; a bake for that sun alone in
   brackets): at 60 and 120 degrees, which 16 heights hold, 0.018 (0.018); at 34 degrees 0.024 (0.021); at 30 degrees, half
   way between two heights, 0.037 (0.029); at 15 degrees 0.052 (0.050). With 9 heights: 0.041 at 34 degrees, 0.019 at 60.
