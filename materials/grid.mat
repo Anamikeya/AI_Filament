@@ -1,0 +1,35 @@
+// Baked light from a grid that every pixel reads at its own place, for what stands still and what moves alike
+// (src/bake/light_grid.h). Three texture reads.
+material {
+    name : Grid,
+    shadingModel : lit,
+    blending : opaque,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3, name : gridOrigin, precision : high },
+        { type : float3, name : gridSize, precision : high },
+        { type : float, name : gridSpacing, precision : high },
+        { type : float, name : gridOffSurface },
+        { type : sampler3d, name : light, precision : medium }
+    ]
+}
+fragment {
+    // One colour's average, and its direction in xyz. Half a texel is always kept from the next slab.
+    vec4 slab(highp vec3 at, float which) {
+        highp vec3 size = materialParams.gridSize;
+        return texture(materialParams_light, vec3((at.xy + 0.5) / size.xy, (at.z + 0.5 + which * size.z) / (size.z * 3.0)));
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = vec4(materialParams.baseColor, 1.0);
+        material.roughness = 1.0;
+        material.reflectance = 0.0;
+        vec3 n = getWorldNormalVector();
+        highp vec3 from = getUserWorldPosition() + n * materialParams.gridOffSurface - materialParams.gridOrigin;
+        highp vec3 at = clamp(from / materialParams.gridSpacing, vec3(0.0), materialParams.gridSize - 1.0);
+        vec4 facing = vec4(1.0, n.yzx);
+        vec3 light = max(vec3(dot(slab(at, 0.0), facing), dot(slab(at, 1.0), facing), dot(slab(at, 2.0), facing)), 0.0);
+        material.emissive = vec4(materialParams.baseColor * light, 1.0);
+    }
+}

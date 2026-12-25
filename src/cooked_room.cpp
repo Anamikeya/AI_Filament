@@ -12,7 +12,7 @@ using rimgui::rt::vec3;
 
 namespace {
 
-constexpr char magic[8] = {'A', 'I', 'F', 'R', 'O', 'O', 'M', '1'};
+constexpr char magic[8] = {'A', 'I', 'F', 'R', 'O', 'O', 'M', '2'};
 
 // A non-negative float with a 5-bit exponent and `bits` of mantissa, rounded to the nearest.
 std::uint32_t pack_float(float v, int bits)
@@ -119,6 +119,7 @@ void fields(Stream &s, Room &r)
 	s.value(r.probes.nx);
 	s.value(r.probes.ny);
 	s.value(r.probes.nz);
+	s.value(r.probes.off_surface);
 }
 
 } // namespace
@@ -173,10 +174,12 @@ std::vector<char> to_bytes(const CookedRoom &room)
 	w.value(magic);
 	fields(w, room);
 	w.value(std::uint32_t(room.probes.probes.size()));
-	for (const bake::Probe &p : room.probes.probes) {
-		w.value(p.sky);
-		w.value(p.sun);
-		w.flag(p.valid);
+	for (const auto *probes : {&room.probes.probes, &room.probes.fitted}) {
+		for (const bake::Probe &p : *probes) {
+			w.value(p.sky);
+			w.value(p.sun);
+			w.flag(p.valid);
+		}
 	}
 	return std::move(w.out);
 }
@@ -194,21 +197,23 @@ CookedRoom from_bytes(const char *data, std::size_t size)
 	std::uint32_t probes = 0;
 	r.value(probes);
 	constexpr std::size_t probe_bytes = 2 * sizeof(bake::Harmonics) + 4;
-	if (std::size_t(r.end - r.at) != probes * probe_bytes) {
+	if (std::size_t(r.end - r.at) != 2 * probes * probe_bytes) { // As they are, and as fitted for pixels.
 		throw std::runtime_error("the cooked room has the wrong length");
 	}
-	room.probes.probes.resize(probes);
-	for (bake::Probe &p : room.probes.probes) {
-		r.value(p.sky);
-		r.value(p.sun);
-		r.flag(p.valid);
+	for (auto *list : {&room.probes.probes, &room.probes.fitted}) {
+		list->resize(probes);
+		for (bake::Probe &p : *list) {
+			r.value(p.sky);
+			r.value(p.sun);
+			r.flag(p.valid);
+		}
 	}
 	const auto within = [](int n, int most) { return n > 0 && n <= most; };
 	const std::size_t texels = within(room.width, 16384) && within(room.height, 16384) ? std::size_t(room.width) * std::size_t(room.height) : 0;
 	const bake::ProbeGrid &g = room.probes;
 	if (texels == 0 || room.sky.size() != texels || room.sun_bounced.size() != texels || room.both.size() != texels ||
 		room.charts.size() != room.room.boxes.size() * 6 || !within(g.nx, 1024) || !within(g.ny, 1024) || !within(g.nz, 1024) ||
-		std::size_t(g.nx) * std::size_t(g.ny) * std::size_t(g.nz) != g.probes.size() || !(g.spacing > 0)) {
+		std::size_t(g.nx) * std::size_t(g.ny) * std::size_t(g.nz) != g.probes.size() || !(g.spacing > 0) || !(g.off_surface >= 0)) {
 		throw std::runtime_error("the cooked room does not add up");
 	}
 	return room;

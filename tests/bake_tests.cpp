@@ -1,5 +1,6 @@
 // Each case has an answer that can be worked out by hand.
 #include "bake/bake.h"
+#include "bake/light_grid.h"
 
 #include <cmath>
 #include <cstdio>
@@ -163,6 +164,62 @@ void probe_leak_case()
 	check(evaluate(outside.sky, {-1, 0, 0}).x > 0.5f, "light in front of it");
 }
 
+// How far the grid's light is from the lightmap's over every texel that lies free, as a part of the light there is; and
+// the brightest it makes a face that is dark.
+struct GridError {
+	float overall = 0, on_dark = 0;
+};
+GridError grid_error(const Room &room, const Baked &b, int dark_box, int dark_face)
+{
+	const LightGrid grid = light_grid(b.probes, {0, 0, 0}, 1);
+	double squares = 0, light = 0;
+	GridError out;
+	for (const Chart &c : b.lightmap.charts) {
+		const Face face = face_of(room.boxes[std::size_t(c.box)], c.face);
+		for (int y = 1; y + 1 < c.height; ++y) {
+			for (int x = 1; x + 1 < c.width; ++x) {
+				const vec3 at = face.origin + face.edge_u * (float(x) / float(c.width - 1)) + face.edge_v * (float(y) / float(c.height - 1));
+				if (room.inside_a_box(at + face.normal * 1e-3f)) {
+					continue;
+				}
+				const float baked = b.lightmap.sky[std::size_t(c.y + y) * std::size_t(b.lightmap.width) + std::size_t(c.x + x)].x;
+				const float found = look_up(grid, at, face.normal).x;
+				squares += double(found - baked) * double(found - baked);
+				light += double(baked) * double(baked);
+				if (c.box == dark_box && c.face == dark_face) {
+					out.on_dark = std::max(out.on_dark, found);
+				}
+			}
+		}
+	}
+	out.overall = float(std::sqrt(squares / light));
+	return out;
+}
+
+// The grid that pixels read gives the lightmap's light back, and does not let light through a wall thinner than its spacing,
+// which the probes as they are do.
+void light_grid_case()
+{
+	Room room;
+	const vec3 a{0.5f, 0.5f, 0.5f};
+	// probe_leak's closed room: light outside, none inside.
+	room.boxes = {{{-0.05f, -0.05f, -0.05f}, {4.05f, 0, 4.05f}, a}, {{-0.05f, 4, -0.05f}, {4.05f, 4.05f, 4.05f}, a}, {{-0.05f, 0, -0.05f}, {0, 4, 4.05f}, a},
+		{{4, 0, -0.05f}, {4.05f, 4, 4.05f}, a}, {{0, 0, -0.05f}, {4, 4, 0}, a}, {{0, 0, 4}, {4, 4, 4.05f}, a}, {{-3, -0.05f, 0}, {-2.9f, 0, 1}, a}};
+	room.sky = white_sky();
+	Options fitted = quick();
+	fitted.probe_spacing = 0.5f; // Ten times the walls.
+	Options as_they_are = fitted;
+	as_they_are.grid_fit = false;
+	const int wall = 2, inner_face = 0; // The left wall's side towards the inside.
+	const GridError with = grid_error(room, bake(room, fitted), wall, inner_face), without = grid_error(room, bake(room, as_they_are), wall, inner_face);
+	std::printf("fitted: off by %.3f of the light, %.3f on the dark side of a wall; the probes as they are: %.3f and %.3f\n", double(with.overall),
+		double(with.on_dark), double(without.overall), double(without.on_dark));
+	check(with.overall < 0.05f, "the fitted grid gives the lightmap's light back");
+	check(with.on_dark < 0.03f, "no light comes through the wall");
+	check(without.on_dark > 0.15f && without.overall > 5 * with.overall, "the probes as they are leak, so the test can tell");
+	check(fingerprint(room, fitted) != fingerprint(room, as_they_are), "fitting is part of the fingerprint");
+}
+
 // Charts, with their borders, do not overlap and stay inside the map.
 void packing_case()
 {
@@ -225,7 +282,7 @@ int main(int argc, char **argv)
 		const char *name;
 		void (*run)();
 	} cases[]{{"open_sky", open_sky_case}, {"furnace", furnace_case}, {"closed_box", closed_box_case}, {"sun_bounce", sun_bounce_case},
-		{"harmonics", harmonics_case}, {"probe_leak", probe_leak_case}, {"packing", packing_case}, {"repeatable", repeatable_case}};
+		{"harmonics", harmonics_case}, {"probe_leak", probe_leak_case}, {"light_grid", light_grid_case}, {"packing", packing_case}, {"repeatable", repeatable_case}};
 	int ran = 0;
 	for (const auto &c : cases) {
 		if (argc < 2 || std::string(argv[1]) == c.name) {

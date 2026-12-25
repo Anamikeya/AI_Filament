@@ -16,6 +16,8 @@ stand for things that move. Techniques (pick one, or two side by side):
 - **Filament, baked light.** The sun and its shadows are drawn in real time. All other light comes from a lightmap for
   what stands still and a grid of probes (second-order spherical harmonics) for what moves. Both keep two layers, the
   sky's light and the sun's bounced light, so the sun's colour and strength can change without a new bake.
+- **Filament, light grid.** The same without a lightmap: every pixel of what stands still reads the probes' grid, one 3D
+  texture, at its own place. See "The light grid" below.
 - **Filament, one ambient light.** The same room with one ambient light for the whole scene, the usual cheap way.
 - **Path-traced reference.** Every pixel path traced on the graphics card. It shares only the sky's function with the
   baker, so that the two agree is a check of both.
@@ -23,20 +25,22 @@ stand for things that move. Techniques (pick one, or two side by side):
 
 ## Results
 
-RMS error against the reference, in display values from 0 to 1, for the pictures' view at 1280 x 720 (RTX 3080, 2026-12-25):
+RMS error against the reference, in display values from 0 to 1, for the pictures' view at 1280 x 720 (RTX 3080, 2026-12-26;
+the reference path traced for 4000 frames, probes 0.5 m apart):
 
 | | Error |
 |---|---|
-| Baked, 1024 paths a texel | 0.022 |
-| Baked, 256 paths a texel (the default) | 0.023 |
+| Baked, lightmap of 12 texels a metre, 256 paths a texel (the default) | 0.022 |
+| Light grid, 0.5 m (the default), at four places of the grid | 0.023 to 0.027 |
 | One ambient light, best colour found (0.4, 0.25, 0.16 of the sky's) | 0.140 |
 | One ambient light, best brightness found, in the sky's own colour (0.25) | 0.166 |
 | One ambient light, the open sky's level (1) | 0.348 |
-| Baked, without the balls | 0.014, mean difference under 0.001 |
+| Baked, without the balls | 0.012, mean difference under 0.001 |
+| Light grid, without the balls | 0.014, mean difference under 0.001 |
 
 The best colour was picked from eight levels a channel, against this very picture, so it flatters the one ambient light.
 
-The last line is the baker's own error; much of it is noise, the reference's included. The rest of the baked picture's error
+The last two lines are the baker's own error; much of it is noise, the reference's included. The rest of the baked picture's error
 is what the bake cannot know: the balls block part of the light, and the bake is made without them.
 
 Not measured: anything on a phone, or Filament's own GPU time. Filament draws in its own OpenGL context, so the
@@ -44,6 +48,38 @@ lab's GPU time for it cannot be relied on, and its CPU time includes waiting for
 
 Limits: boxes only, not turned; Lambert surfaces, no reflections; moving things cast no shadow in the baked light. A new
 sun direction, sky colour, wall colour or moved box needs a new bake, which runs in the background.
+
+## The light grid
+
+| Light grid, fitted | The same grid holding what its probes see | 
+|---|---|
+| ![](docs/light-grid.jpg) | ![](docs/light-grid-unfitted.jpg) |
+
+A lightmap needs second texture coordinates on every model and a texture for every surface. A grid of probes that every
+pixel reads needs neither: one 3D texture for the whole level, looked up by the pixel's place and the way it faces. Its usual
+fault is on the right: the texture's filter cannot tell which probes a pixel can see, so light comes through walls (here they
+are 0.2 m thick, the probes 0.5 m apart), and probes inside things darken what is near them.
+
+Here the baker does not store what each probe sees. It knows the light on every surface, from the lightmap it has just
+made, so it solves for the values with which the pixels' own lookup gives that light back best (least squares, by conjugate
+gradients, over all probes at once). A thin wall comes out right because its two sides face opposite ways, and a probe
+holds other light for each way it is asked. The lightmap is then no longer needed to draw.
+
+- **What a pixel does:** three reads of one RGBA16F texture, filtered by the graphics card: red, green and blue, each as an
+  average and a direction (two bands of spherical harmonics). The lookup is made half a cell off the surface. No reads of
+  neighbours, no test of what is seen.
+- **Size:** 24 bytes a probe. This room and the ground round it (17 x 3.6 x 18 m, 11655 probes): 280 KB, where its two
+  lightmap layers take 1.9 MB.
+- **How much the spacing matters** (error as above, at two places of the grid): 0.35 m 0.023; 0.5 m 0.023 to 0.027; 0.75 m
+  0.029 to 0.036; 1 m 0.032 to 0.041. Not fitted, at 0.5 m: 0.15 to 0.19, worse than one ambient light.
+- **Other views:** the back room 0.017 (lightmap 0.016), from outside 0.013 to 0.014 (0.012), through the door 0.009
+  (0.009), from the crate towards the window 0.033 to 0.038 (0.030); at 0.5 m, against 600 frames of the reference.
+- **What it loses:** detail finer than the spacing, such as the dark line where the crate meets the floor. Light changes
+  smoothly across a wall, as it does from a lightmap, only more coarsely.
+- **What moves** still takes its light from the probes as they are, chosen by what the thing can see, on the processor
+  (`ProbeGrid::sample`): the fitted values are right on surfaces, and not meant for the air between them.
+- **Not done:** surfaces that are not boxes' faces, the fit for a level of a district's size (it is one solve over
+  everything), and its cost on a phone.
 
 ## Build (Windows, Visual Studio with C++, CMake 3.25 or later, Ninja)
 
@@ -58,11 +94,13 @@ cmd /c "tools\msvc.cmd ctest --test-dir build -j 8 --output-on-failure"
 ```
 
 The program is `build\bin\AI_Filament.exe`. The tests check the baker against answers worked out by hand, run every
-technique in a hidden window, compare the baked picture with the reference, and work the bridge to Filament through many
+technique in a hidden window, compare the baked and the light grid's pictures with the reference, and work the bridge to Filament through many
 sizes and rebuilds.
 
 Switches for scripted pictures, besides the lab's own (`--technique`, `--compare`, `--save-view`, `--frames`, `--hidden`,
-...): `--samples <n>`, `--probe-spacing <m>`, `--no-smooth`, `--bounced-only`, `--ambient-level <x>` or `<r>,<g>,<b>`, `--no-balls`.
+...): `--samples <n>`, `--probe-spacing <m>`, `--no-smooth`, `--bounced-only`, `--ambient-level <x>` or `<r>,<g>,<b>`, `--no-balls`,
+`--no-fit` and `--off-surface <cells>` (the light grid), `--probe-shift <x>,<y>,<z>` (the grid moved by parts of its spacing),
+`--look <x>,<y>,<z>,<x>,<y>,<z>` (the camera: from where, towards where).
 
 ## On a phone
 
@@ -70,7 +108,7 @@ Switches for scripted pictures, besides the lab's own (`--technique`, `--compare
 file baked on the PC, and measures what each kind of lighting costs:
 
 - the engine's one ambient light (read from a cubemap of the sky), the cheapest one ambient light (nine numbers), baked light
-  in two layers, and baked light with the layers added up beforehand;
+  in two layers, baked light with the layers added up beforehand, and the light grid;
 - at the screen's size and at 60% of it, with and without the sun's shadow map (1024, one cascade), without MSAA;
 - at 32 x 18 as well, where nearly all that is left is the processor's work.
 
@@ -95,9 +133,9 @@ The phone must have USB or wireless debugging on, be unlocked, and be left alone
 
 | Path | What it is |
 |---|---|
-| `src/bake/` | The baker: CPU only, no graphics API |
+| `src/bake/` | The baker: CPU only, no graphics API. `light_grid.*` fits the grid that pixels read |
 | `src/filament_room.*` | The bridge to Filament: a shared OpenGL context, drawing into the lab's texture |
-| `src/techniques.cpp` | The three techniques, and baking in the background |
+| `src/techniques.cpp` | The four techniques, and baking in the background |
 | `src/room.*`, `src/room_layout.*` | The test room: as the lab's objects, and as numbers |
 | `src/cooked_room.*`, `src/cook_room.cpp` | The room with its baked light as one file, and the program that writes it |
 | `src/room_view.*`, `src/phone_run.*` | The cooked room drawn by Filament alone, and the measuring: shared by the phone's app and `phone_rehearsal` |

@@ -1,7 +1,7 @@
 # The baker against answers known without it. No window, no graphics API.
 add_executable(bake_tests bake_tests.cpp)
 target_link_libraries(bake_tests PRIVATE aif_bake)
-foreach(case open_sky furnace closed_box sun_bounce harmonics probe_leak packing repeatable)
+foreach(case open_sky furnace closed_box sun_bounce harmonics probe_leak light_grid packing repeatable)
 	add_test(NAME bake.${case} COMMAND bake_tests ${case})
 endforeach()
 
@@ -10,7 +10,7 @@ add_executable(compare_images compare_images.cpp)
 target_link_libraries(compare_images PRIVATE rimgui_rt_core)
 
 # Every technique draws in a hidden window, one after the other: they share the graphics card.
-foreach(technique "Filament, baked light" "Filament, one ambient light" "Path-traced reference" "Forward PBR" "Forward Blinn-Phong" "Deferred + SSAO")
+foreach(technique "Filament, baked light" "Filament, light grid" "Filament, one ambient light" "Path-traced reference" "Forward PBR" "Forward Blinn-Phong" "Deferred + SSAO")
 	string(MAKE_C_IDENTIFIER "${technique}" _name)
 	add_test(NAME technique.${_name} COMMAND AI_Filament --check --hidden --technique "${technique}" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 	set_tests_properties(technique.${_name} PROPERTIES RUN_SERIAL ON TIMEOUT 120)

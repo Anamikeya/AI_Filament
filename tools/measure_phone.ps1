@@ -78,7 +78,7 @@ if ($state -match "^interrupted") { throw "the app left the screen while measuri
 Copy-FromPhone "batches.csv" (Join-Path $Out "batches.csv")
 
 if (-not $lab.WaitForExit(120000) -or $lab.ExitCode -ne 0) { throw "the lab could not make the reference picture; see $scratch\lab.log" }
-$compared = foreach ($look in "engine_light", "one_light", "baked_two_layers", "baked_one_layer") {
+$compared = foreach ($look in "engine_light", "one_light", "baked_two_layers", "baked_one_layer", "light_grid") {
 	Copy-FromPhone "${look}_1280x720.rgba32f" "$scratch\$look.rgba32f"
 	Invoke-Program "$bin\show_picture.exe" @("$scratch\$look.rgba32f", "1280", "720", $room, "$Out\$look.png") | Out-Null
 	"PICTURE $look against the reference: " + (Invoke-Program (Join-Path $repo "$Build\tests\compare_images.exe") @("$Out\$look.png", "$scratch\reference.png"))

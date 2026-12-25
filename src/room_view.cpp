@@ -1,5 +1,7 @@
 #include "room_view.h"
 
+#include "bake/light_grid.h"
+
 #include <filament/Camera.h>
 #include <filament/ColorGrading.h>
 #include <filament/IndexBuffer.h>
@@ -20,6 +22,7 @@
 #include <filament/VertexBuffer.h>
 #include <filament/View.h>
 #include <filament/Viewport.h>
+#include <math/half.h>
 #include <math/mat3.h>
 #include <math/mat4.h>
 #include <math/quat.h>
@@ -71,7 +74,7 @@ Descriptor hand_over(std::vector<T> data, More... more)
 
 bool is_baked(Look look)
 {
-	return look == Look::BakedTwoLayers || look == Look::BakedOneLayer;
+	return look == Look::BakedTwoLayers || look == Look::BakedOneLayer || look == Look::LightGrid;
 }
 
 // The direction a cubemap's texel looks in; faces +x, -x, +y, -y, +z, -z, u and v from -1 to 1 along its rows and columns.
@@ -96,6 +99,7 @@ const char *name_of(Look look)
 	case Look::OneLight: return "one_light";
 	case Look::BakedTwoLayers: return "baked_two_layers";
 	case Look::BakedOneLayer: return "baked_one_layer";
+	case Look::LightGrid: return "light_grid";
 	case Look::Nothing: return "nothing";
 	}
 	return "?";
@@ -107,11 +111,12 @@ struct RoomView::Impl {
 	filament::Renderer *renderer = nullptr;
 	utils::Entity camera_entity, sun;
 	filament::Camera *camera = nullptr;
-	filament::Material *ambient_material = nullptr, *baked_material = nullptr, *baked_one_material = nullptr, *probe_material = nullptr;
+	filament::Material *ambient_material = nullptr, *baked_material = nullptr, *baked_one_material = nullptr, *probe_material = nullptr, *grid_material = nullptr;
 	filament::VertexBuffer *box_vertices = nullptr, *ball_vertices = nullptr;
 	filament::IndexBuffer *box_indices = nullptr, *ball_indices = nullptr;
 	std::size_t ball_index_count = 0;
-	filament::Texture *sky_layer = nullptr, *sun_layer = nullptr, *both_layers = nullptr;
+	filament::Texture *sky_layer = nullptr, *sun_layer = nullptr, *both_layers = nullptr, *grid_light = nullptr;
+	bake::LightGrid grid; // Its numbers only.
 	filament::Texture *sky_cube = nullptr;
 	filament::IndirectLight *ambient = nullptr, *engine_ambient = nullptr;
 	filament::Skybox *skybox = nullptr;
@@ -181,6 +186,7 @@ struct RoomView::Impl {
 		destroy(sky_layer);
 		destroy(sun_layer);
 		destroy(both_layers);
+		destroy(grid_light);
 		destroy(box_vertices);
 		destroy(box_indices);
 		destroy(ball_vertices);
@@ -194,6 +200,7 @@ struct RoomView::Impl {
 		destroy(baked_material);
 		destroy(baked_one_material);
 		destroy(probe_material);
+		destroy(grid_material);
 		destroy(renderer);
 		engine.flushAndWait();
 	}
@@ -234,6 +241,28 @@ struct RoomView::Impl {
 							.build(engine);
 		texture->setImage(engine, 0, hand_over<Texture::PixelBufferDescriptor>(std::move(texels), Texture::Format::RGB, Texture::Type::UINT_10F_11F_11F_REV));
 		return texture;
+	}
+
+	void make_grid()
+	{
+		using filament::Texture;
+		grid = bake::light_grid(room.probes, room.sun, room.sky_strength);
+		std::vector<fm::half4> texels;
+		texels.reserve(grid.light.size());
+		for (const auto &v : grid.light) {
+			texels.push_back(fm::half4(fm::float4{v[0], v[1], v[2], v[3]}));
+		}
+		grid.light.clear();
+		grid_light = Texture::Builder()
+						 .width(std::uint32_t(grid.nx))
+						 .height(std::uint32_t(grid.ny))
+						 .depth(std::uint32_t(grid.nz * 3))
+						 .levels(1)
+						 .sampler(Texture::Sampler::SAMPLER_3D)
+						 .format(Texture::InternalFormat::RGBA16F)
+						 .build(engine);
+		grid_light->setImage(engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny), std::uint32_t(grid.nz * 3),
+			hand_over<Texture::PixelBufferDescriptor>(std::move(texels), Texture::Format::RGBA, Texture::Type::HALF));
 	}
 
 	// The sky as a cubemap of the size and format the engine's prefilter makes, from sharp to what a matte surface gets.
@@ -381,10 +410,12 @@ struct RoomView::Impl {
 		baked_material = material("baked.filamat");
 		baked_one_material = material("baked_one.filamat");
 		probe_material = material("probe.filamat");
+		grid_material = material("grid.filamat");
 
 		sky_layer = layer(room.sky);
 		sun_layer = layer(room.sun_bounced);
 		both_layers = layer(room.both);
+		make_grid();
 		make_boxes();
 		make_ball();
 
@@ -432,7 +463,7 @@ struct RoomView::Impl {
 			if (!is_baked(look)) {
 				s.scene->setIndirectLight(look == Look::EngineLight ? engine_ambient : ambient);
 			}
-			filament::Material *still = !is_baked(look) ? ambient_material : look == Look::BakedTwoLayers ? baked_material : baked_one_material;
+			filament::Material *still = !is_baked(look) ? ambient_material : look == Look::BakedTwoLayers ? baked_material : look == Look::LightGrid ? grid_material : baked_one_material;
 			for (std::size_t b = 0; b < room.room.boxes.size(); ++b) {
 				const bake::Box &box = room.room.boxes[b];
 				const Drawn d = object(*s.scene, *still, box.albedo, {to_filament((box.lo + box.hi) * 0.5f), to_filament((box.hi - box.lo) * 0.5f)}, box_vertices,
@@ -444,6 +475,12 @@ struct RoomView::Impl {
 					d.material->setParameter("skyStrength", room.sky_strength);
 				} else if (look == Look::BakedOneLayer) {
 					d.material->setParameter("lightmap", both_layers, linear);
+				} else if (look == Look::LightGrid) {
+					d.material->setParameter("light", grid_light, linear);
+					d.material->setParameter("gridOrigin", to_filament(grid.origin));
+					d.material->setParameter("gridSize", fm::float3{float(grid.nx), float(grid.ny), float(grid.nz)});
+					d.material->setParameter("gridSpacing", grid.spacing);
+					d.material->setParameter("gridOffSurface", grid.off_surface);
 				}
 				s.boxes.push_back(d);
 			}
@@ -590,7 +627,9 @@ void RoomView::move_ball(std::size_t ball, vec3 centre)
 std::size_t RoomView::texture_bytes(Look look) const
 {
 	const std::size_t one = impl_->both_layers ? std::size_t(impl_->room.width) * std::size_t(impl_->room.height) * 4 : 0;
-	return look == Look::BakedTwoLayers ? 2 * one : look == Look::BakedOneLayer ? one : 0;
+	const bake::LightGrid &g = impl_->grid;
+	const std::size_t grid = std::size_t(g.nx) * std::size_t(g.ny) * std::size_t(g.nz) * 3 * 8; // Four half floats a texel.
+	return look == Look::BakedTwoLayers ? 2 * one : look == Look::BakedOneLayer ? one : look == Look::LightGrid ? grid : 0;
 }
 
 } // namespace aif

@@ -89,6 +89,12 @@ void run()
 	for (int i = 0; i < 12; ++i) {
 		t.draw(i % 2 ? 320 : 256, 200, scene, baked, i % 3 ? Lighting::Baked : Lighting::OneLight, "resized back and forth");
 	}
+	// The grid's texture is made anew for every sun, and its boxes with it.
+	SceneView suns = scene;
+	for (int i = 0; i < 12; ++i) {
+		suns.sun = {float(1 + i % 3), 1, 1};
+		t.draw(i % 2 ? 320 : 256, 200, suns, baked, i % 4 == 3 ? Lighting::Baked : Lighting::Grid, "the grid, for changing suns");
+	}
 	// Each size takes about 50 MB in Filament. A hundred that were kept would take 5 GB.
 	const int before = free_memory_mb();
 	for (int i = 0; i < 100; ++i) {

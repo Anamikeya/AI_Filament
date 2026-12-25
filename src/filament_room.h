@@ -14,6 +14,7 @@ namespace aif {
 enum class Lighting {
 	Baked,    // The sun in real time; the rest from the lightmap and the probes.
 	OneLight, // The sun in real time; the rest from one ambient light for the whole scene, as the engine does today.
+	Grid,     // The sun in real time; the rest from the grid of probes, read by every pixel at its own place.
 };
 
 struct DrawOptions {

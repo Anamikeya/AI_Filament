@@ -4,7 +4,8 @@ set(_src "${CMAKE_SOURCE_DIR}/src")
 add_library(native_app_glue STATIC "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
 target_include_directories(native_app_glue SYSTEM PUBLIC "${ANDROID_NDK}/sources/android/native_app_glue")
 
-add_library(phone SHARED main.cpp "${_src}/phone_run.cpp" "${_src}/room_view.cpp" "${_src}/cooked_room.cpp" "${_src}/bake/bake.cpp")
+add_library(phone SHARED main.cpp "${_src}/phone_run.cpp" "${_src}/room_view.cpp" "${_src}/cooked_room.cpp" "${_src}/bake/bake.cpp"
+	"${_src}/bake/light_grid.cpp")
 target_include_directories(phone PRIVATE "${_src}" "${CMAKE_SOURCE_DIR}/rimgui/include")
 target_link_libraries(phone PRIVATE native_app_glue filament android nativewindow log EGL GLESv3)
 target_compile_options(phone PRIVATE -Wall -Wextra)
@@ -21,7 +22,7 @@ add_custom_command(OUTPUT "${_assets}/test.room"
 	COMMAND "${_cook}" "${_assets}/test.room"
 	DEPENDS "${_cook}" VERBATIM)
 set(_files "${_assets}/test.room")
-foreach(_name ambient baked baked_one probe)
+foreach(_name ambient baked baked_one probe grid)
 	add_custom_command(OUTPUT "${_assets}/materials/${_name}.filamat"
 		COMMAND ${CMAKE_COMMAND} -E make_directory "${_assets}/materials"
 		COMMAND "${AIF_MATC}" -p ${AIF_MATC_PLATFORM} -a opengl -o "${_assets}/materials/${_name}.filamat" "${CMAKE_SOURCE_DIR}/materials/${_name}.mat"

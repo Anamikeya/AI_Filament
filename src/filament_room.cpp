@@ -1,5 +1,7 @@
 #include "filament_room.h"
 
+#include "bake/light_grid.h"
+
 #include <filament/Camera.h>
 #include <filament/Engine.h>
 #include <filament/IndexBuffer.h>
@@ -17,6 +19,7 @@
 #include <filament/VertexBuffer.h>
 #include <filament/View.h>
 #include <filament/Viewport.h>
+#include <math/half.h>
 #include <math/mat3.h>
 #include <math/mat4.h>
 #include <math/quat.h>
@@ -78,11 +81,11 @@ fm::quatf frame_round(vec3 normal)
 	return fm::mat3f::packTangentFrame({to_filament(t), to_filament(b), to_filament(n)}, sizeof(float));
 }
 
-template <typename T>
-filament::backend::BufferDescriptor hand_over(std::vector<T> data)
+template <typename Descriptor = filament::backend::BufferDescriptor, typename T, typename... More>
+Descriptor hand_over(std::vector<T> data, More... more)
 {
 	auto *kept = new std::vector<T>(std::move(data));
-	return {kept->data(), kept->size() * sizeof(T), [](void *, std::size_t, void *user) { delete static_cast<std::vector<T> *>(user); }, kept};
+	return {kept->data(), kept->size() * sizeof(T), more..., [](void *, std::size_t, void *user) { delete static_cast<std::vector<T> *>(user); }, kept};
 }
 
 GLuint float_texture(int width, int height, const std::vector<vec3> &texels)
@@ -109,7 +112,7 @@ struct FilamentRoom::Impl {
 	std::vector<std::array<int, 5>> renderer_sizes; // Width, height, MSAA, shadow map, cascades drawn with it.
 	utils::Entity camera_entity, sun;
 	filament::Camera *camera = nullptr;
-	filament::Material *baked_material = nullptr, *probe_material = nullptr, *ambient_material = nullptr;
+	filament::Material *baked_material = nullptr, *probe_material = nullptr, *ambient_material = nullptr, *grid_material = nullptr;
 
 	// The boxes, in world space, and one ball.
 	filament::VertexBuffer *box_vertices = nullptr, *ball_vertices = nullptr;
@@ -134,7 +137,14 @@ struct FilamentRoom::Impl {
 		std::vector<Drawn> boxes, balls;
 		bool has_sun = false;
 	};
-	std::array<Variant, 2> variants;
+	std::array<Variant, 3> variants;
+
+	// The grid's texture, and what they were made of.
+	filament::Texture *grid_light = nullptr;
+	bake::LightGrid grid; // Its numbers only.
+	std::size_t grid_bake = 0;
+	vec3 grid_sun;
+	float grid_sky = 0;
 	filament::IndirectLight *ambient = nullptr;
 	bake::Sky ambient_sky;
 	vec3 ambient_strength;
@@ -213,6 +223,7 @@ struct FilamentRoom::Impl {
 		baked_material = load(materials / "baked.filamat");
 		probe_material = load(materials / "probe.filamat");
 		ambient_material = load(materials / "ambient.filamat");
+		grid_material = load(materials / "grid.filamat");
 		sun = utils::EntityManager::get().create();
 		filament::LightManager::Builder(filament::LightManager::Type::DIRECTIONAL).castShadows(true).build(*engine, sun);
 		for (Variant &v : variants) {
@@ -287,6 +298,52 @@ struct FilamentRoom::Impl {
 		return buffer;
 	}
 
+	void destroy_grid_users()
+	{
+		destroy(variants[std::size_t(Lighting::Grid)].boxes);
+	}
+
+	// The grid for this bake, sun and sky. The two layers are added up here, so that the shader reads one.
+	void build_grid(const SceneView &scene, const bake::Baked &baked)
+	{
+		if (grid_light && grid_bake == baked.fingerprint && length(grid_sun - scene.sun) == 0 && grid_sky == scene.sky_strength) {
+			return;
+		}
+		destroy_grid_users();
+		destroy(grid_light);
+		grid = bake::light_grid(baked.probes, scene.sun, scene.sky_strength);
+		using filament::Texture;
+		std::vector<fm::half4> light;
+		light.reserve(grid.light.size());
+		for (const auto &v : grid.light) {
+			light.push_back(fm::half4(fm::float4{v[0], v[1], v[2], v[3]}));
+		}
+		grid_light = Texture::Builder()
+						 .width(std::uint32_t(grid.nx))
+						 .height(std::uint32_t(grid.ny))
+						 .depth(std::uint32_t(grid.nz * 3))
+						 .levels(1)
+						 .sampler(Texture::Sampler::SAMPLER_3D)
+						 .format(Texture::InternalFormat::RGBA16F)
+						 .build(*engine);
+		grid_light->setImage(*engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny), std::uint32_t(grid.nz * 3),
+			hand_over<Texture::PixelBufferDescriptor>(std::move(light), Texture::Format::RGBA, Texture::Type::HALF));
+		grid.light.clear();
+		grid_bake = baked.fingerprint;
+		grid_sun = scene.sun;
+		grid_sky = scene.sky_strength;
+	}
+
+	void set_grid(filament::MaterialInstance &m)
+	{
+		using filament::TextureSampler;
+		m.setParameter("light", grid_light, TextureSampler(TextureSampler::MinFilter::LINEAR, TextureSampler::MagFilter::LINEAR));
+		m.setParameter("gridOrigin", to_filament(grid.origin));
+		m.setParameter("gridSize", fm::float3{float(grid.nx), float(grid.ny), float(grid.nz)});
+		m.setParameter("gridSpacing", grid.spacing);
+		m.setParameter("gridOffSurface", grid.off_surface);
+	}
+
 	void clear_boxes()
 	{
 		for (Variant &v : variants) {
@@ -294,6 +351,8 @@ struct FilamentRoom::Impl {
 		}
 		destroy(box_vertices);
 		destroy(box_indices);
+		destroy_grid_users();
+		destroy(grid_light);
 		for (int i = 0; i < 2; ++i) {
 			destroy(lightmaps[i]);
 		}
@@ -352,11 +411,21 @@ struct FilamentRoom::Impl {
 							   .import(std::intptr_t(lightmap_ids[i]))
 							   .build(*engine);
 		}
-		for (std::size_t k = 0; k < variants.size(); ++k) {
+		for (const std::size_t k : {std::size_t(Lighting::Baked), std::size_t(Lighting::OneLight)}) {
+			add_boxes(k, boxes, k == std::size_t(Lighting::Baked) ? baked_material : ambient_material);
+		}
+		built_boxes = boxes;
+		built_bake = baked.fingerprint;
+		built = true;
+	}
+
+	void add_boxes(std::size_t k, const std::vector<bake::Box> &boxes, filament::Material *material)
+	{
+		{
 			for (std::size_t b = 0; b < boxes.size(); ++b) {
 				Drawn d;
 				d.entity = utils::EntityManager::get().create();
-				d.material = (k == std::size_t(Lighting::Baked) ? baked_material : ambient_material)->createInstance();
+				d.material = material->createInstance();
 				if (k == std::size_t(Lighting::Baked)) {
 					const filament::TextureSampler linear(filament::TextureSampler::MinFilter::LINEAR, filament::TextureSampler::MagFilter::LINEAR);
 					d.material->setParameter("lightmapSky", lightmaps[0], linear);
@@ -374,9 +443,6 @@ struct FilamentRoom::Impl {
 				variants[k].boxes.push_back(d);
 			}
 		}
-		built_boxes = boxes;
-		built_bake = baked.fingerprint;
-		built = true;
 	}
 
 	void match_balls(Variant &v, std::size_t count, filament::Material *material)
@@ -491,6 +557,7 @@ struct FilamentRoom::Impl {
 		destroy(baked_material);
 		destroy(probe_material);
 		destroy(ambient_material);
+		destroy(grid_material);
 		destroy(renderer);
 		filament::Engine::destroy(&engine);
 	}
@@ -507,9 +574,18 @@ void FilamentRoom::draw(rimgui::rt::Frame &frame, const SceneView &scene, const 
 {
 	Impl &p = *impl_;
 	Impl::Variant &v = p.variants[std::size_t(lighting)];
-	const bool use_bake = lighting == Lighting::Baked;
+	const bool use_bake = lighting == Lighting::Baked, use_grid = lighting == Lighting::Grid;
 	p.build_boxes(scene, baked);
-	p.match_balls(v, scene.balls.size(), use_bake ? p.probe_material : p.ambient_material);
+	if (use_grid) {
+		p.build_grid(scene, baked);
+		if (v.boxes.empty()) {
+			p.add_boxes(std::size_t(lighting), scene.room.boxes, p.grid_material);
+			for (const auto &box : v.boxes) {
+				p.set_grid(*box.material);
+			}
+		}
+	}
+	p.match_balls(v, scene.balls.size(), lighting == Lighting::OneLight ? p.ambient_material : p.probe_material);
 	for (std::size_t i = 0; i < v.boxes.size(); ++i) {
 		filament::MaterialInstance &m = *v.boxes[i].material;
 		m.setParameter("baseColor", to_filament(scene.room.boxes[i].albedo));
@@ -525,7 +601,7 @@ void FilamentRoom::draw(rimgui::rt::Frame &frame, const SceneView &scene, const 
 			fm::mat4f::translation(to_filament(ball.centre)) * fm::mat4f::scaling(ball.radius * 2));
 		filament::MaterialInstance &m = *v.balls[i].material;
 		m.setParameter("baseColor", to_filament(ball.albedo));
-		if (use_bake) {
+		if (use_bake || use_grid) {
 			const bake::Probe light = baked.probes.sample(scene.room, ball.centre);
 			fm::float3 sh[9];
 			for (std::size_t k = 0; k < 9; ++k) {
@@ -534,7 +610,8 @@ void FilamentRoom::draw(rimgui::rt::Frame &frame, const SceneView &scene, const 
 			m.setParameter("harmonics", sh, 9);
 		}
 	}
-	if (!use_bake) {
+
+	if (lighting == Lighting::OneLight) {
 		p.set_ambient(scene, options.ambient_level * scene.sky_strength);
 	}
 

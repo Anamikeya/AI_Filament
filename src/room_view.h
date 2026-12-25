@@ -18,9 +18,10 @@ enum class Look {
 	OneLight,       // The same as nine numbers (spherical harmonics) and no cubemap: the cheapest ambient light there is.
 	BakedTwoLayers, // Lightmap and probes; the sun's and the sky's strength can change.
 	BakedOneLayer,  // The same with the layers added up beforehand.
+	LightGrid,      // No lightmap: every pixel reads the probes' grid, a 3D texture, at its own place (bake/light_grid.h).
 	Nothing,        // An empty scene: what a picture costs before anything is in it.
 };
-inline constexpr int look_count = 5;
+inline constexpr int look_count = 6;
 const char *name_of(Look look);
 
 struct Shadows {

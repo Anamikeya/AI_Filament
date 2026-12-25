@@ -160,6 +160,8 @@ struct Shared {
 		s.value("cascades", options.cascades);
 		s.value("msaa", options.msaa);
 		s.value("ambient_level", options.ambient_level);
+		s.value("grid_fit", baker.options.grid_fit);
+		s.value("grid_off_surface", baker.options.grid_off_surface);
 		s.value("smooth", baker.options.smooth);
 		s.value("texels_per_metre", baker.options.texels_per_metre);
 		s.value("samples", baker.options.samples);
@@ -176,6 +178,7 @@ struct Shared {
 		}
 		options.shadow_map = std::clamp(options.shadow_map, 256, 2048);
 		options.cascades = std::clamp(options.cascades, 1, 4);
+		baker.options.grid_off_surface = std::clamp(baker.options.grid_off_surface, 0.0f, 0.5f);
 		options.msaa = options.msaa >= 4 ? 4 : options.msaa >= 2 ? 2 : 1;
 		baker.options.texels_per_metre = std::clamp(baker.options.texels_per_metre, 1.0f, 64.0f);
 		baker.options.samples = std::clamp(baker.options.samples, 1, 65536);
@@ -187,11 +190,17 @@ struct Shared {
 class FilamentTechnique : public Technique {
 public:
 	FilamentTechnique(std::shared_ptr<Shared> shared, Lighting lighting) : shared_(std::move(shared)), lighting_(lighting) {}
-	std::string name() const override { return lighting_ == Lighting::Baked ? "Filament, baked light" : "Filament, one ambient light"; }
+	std::string name() const override
+	{
+		return lighting_ == Lighting::Baked ? "Filament, baked light" : lighting_ == Lighting::Grid ? "Filament, light grid" : "Filament, one ambient light";
+	}
 	std::string description() const override
 	{
 		return lighting_ == Lighting::Baked
 				   ? "The sun and its shadows in real time; the sky and every bounce from a lightmap (what stands still) and probes (what moves)."
+				   : lighting_ == Lighting::Grid
+				   ? "The sun and its shadows in real time; the sky and every bounce from a grid of probes that every pixel reads at its own place: no "
+					 "lightmap, so models need no second texture coordinates. What moves takes its light from the probes, as with the lightmap."
 				   : "The sun and its shadows in real time, and one ambient light for the whole scene: how the engine lights a level today.";
 	}
 	void settings() override
@@ -209,6 +218,12 @@ public:
 			ImGui::SliderFloat3("Ambient level", &o.ambient_level.x, 0, 2, "%.2f");
 			ImGui::SetItemTooltip("Red, green, blue; 1 is the open sky's own light. Indoors a level's author would turn it down by eye.");
 		} else {
+			if (lighting_ == Lighting::Grid) {
+				ImGui::SeparatorText("Grid");
+				ImGui::Checkbox("Fit to the light on surfaces", &shared_->baker.options.grid_fit);
+				ImGui::SetItemTooltip("Off, the texture holds what the probes see, and light leaks through walls.");
+				ImGui::SliderFloat("Lookup off the surface", &shared_->baker.options.grid_off_surface, 0, 0.5f, "%.2f cells", ImGuiSliderFlags_AlwaysClamp);
+			}
 			ImGui::SeparatorText("Baking");
 			shared_->baker.settings();
 		}
@@ -413,12 +428,25 @@ void add_techniques(Lab &lab, int argc, char **argv)
 			}
 		} else if (arg == "--samples" && more) {
 			set([&bake, n = std::clamp(std::atoi(argv[++i]), 1, 65536)] { bake.samples = n; });
+		} else if (arg == "--off-surface" && more) {
+			set([&bake, x = std::clamp(float(std::atof(argv[++i])), 0.0f, 0.5f)] { bake.grid_off_surface = x; });
+		} else if (arg == "--no-fit") {
+			set([&bake] { bake.grid_fit = false; });
+		} else if (arg == "--probe-shift" && more) {
+			vec3 shift;
+			if (std::sscanf(argv[++i], "%f,%f,%f", &shift.x, &shift.y, &shift.z) == 3) {
+				for (float *c : {&shift.x, &shift.y, &shift.z}) {
+					*c = std::clamp(*c, 0.0f, 0.99f);
+				}
+				set([&bake, shift] { bake.probe_shift = shift; });
+			}
 		} else if (arg == "--probe-spacing" && more) {
 			set([&bake, x = std::clamp(float(std::atof(argv[++i])), 0.25f, 10.0f)] { bake.probe_spacing = x; });
 		}
 	}
 	lab.add(std::make_unique<FilamentTechnique>(shared, Lighting::Baked));
 	lab.add(std::make_unique<FilamentTechnique>(shared, Lighting::OneLight));
+	lab.add(std::make_unique<FilamentTechnique>(shared, Lighting::Grid));
 	lab.add(std::make_unique<Reference>(shared));
 }
 

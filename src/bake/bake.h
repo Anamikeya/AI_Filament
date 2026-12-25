@@ -49,7 +49,11 @@ struct Options {
 	bool smooth = true;       // Average neighbouring texels whose difference is no more than their noise.
 	int probe_samples = 4096; // Paths a probe; rounded down to a square number.
 	int bounces = 8;
-	float probe_spacing = 0.75f;
+	float probe_spacing = 0.5f;
+	vec3 probe_shift{0, 0, 0}; // Moves the grid by parts of the spacing, 0 to 1: where walls fall between probes is luck.
+	// The grid as every pixel reads it (light_grid.h).
+	float grid_off_surface = 0.5f; // From a surface to where its light is looked up, in parts of the spacing.
+	bool grid_fit = true;          // Fit it to the light on the surfaces; off, it is the probes as they are, and leaks.
 	int threads = 0; // 0: one less than the machine has.
 };
 
@@ -81,6 +85,9 @@ struct ProbeGrid {
 	float spacing = 1;
 	int nx = 0, ny = 0, nz = 0;
 	std::vector<Probe> probes; // x fastest, then y, then z.
+	// The same for pixels, which cannot test what they see (light_grid.h).
+	std::vector<Probe> fitted;
+	float off_surface = 0; // In metres.
 	vec3 position(int x, int y, int z) const;
 	// The light at a point: the eight probes round it, leaving out those inside boxes and those the point cannot see
 	// (through a wall), which is what keeps light from leaking between rooms.

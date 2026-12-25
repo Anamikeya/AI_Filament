@@ -1,5 +1,8 @@
 #include "bake/bake.h"
 
+#include "bake/light_grid.h"
+#include "bake/parts.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -141,19 +144,6 @@ Light incoming(const Room &room, vec3 o, vec3 d, int bounces, Random &random, st
 	}
 }
 
-void polynomial(vec3 d, float out[9])
-{
-	out[0] = 1;
-	out[1] = d.y;
-	out[2] = d.z;
-	out[3] = d.x;
-	out[4] = d.y * d.x;
-	out[5] = d.y * d.z;
-	out[6] = 3 * d.z * d.z - 1;
-	out[7] = d.z * d.x;
-	out[8] = d.x * d.x - d.y * d.y;
-}
-
 // For each polynomial: the harmonic's constant squared, times the cosine lobe's share of its band over pi (1, 2/3, 1/4).
 constexpr float to_irradiance[9]{
 	1 / (4 * pi),
@@ -163,26 +153,6 @@ constexpr float to_irradiance[9]{
 int square_root(int samples)
 {
 	return std::max(1, int(std::sqrt(double(std::max(samples, 1))) + 1e-6));
-}
-
-// Runs work(0) to work(count - 1) over the threads; false when cancelled.
-bool parallel(int count, int threads, const std::atomic<bool> *cancel, const std::function<void(int)> &work)
-{
-	std::atomic<int> next{0};
-	const auto run = [&] {
-		for (int i; (i = next.fetch_add(1)) < count && !(cancel && cancel->load());) {
-			work(i);
-		}
-	};
-	std::vector<std::thread> others;
-	for (int i = 1; i < threads; ++i) {
-		others.emplace_back(run);
-	}
-	run();
-	for (auto &t : others) {
-		t.join();
-	}
-	return !(cancel && cancel->load());
 }
 
 // Shelves, tallest charts first.
@@ -216,11 +186,6 @@ void pack(Lightmap &map)
 	}
 	map.width = width;
 	map.height = std::max((y + shelf + 3) / 4 * 4, 4); // Whole 4x4 blocks, for compressed formats.
-}
-
-float brightness(vec3 v)
-{
-	return 0.2126f * v.x + 0.7152f * v.y + 0.0722f * v.z;
 }
 
 // An a-trous filter (Dammertz et al. 2010) guided by each texel's own variance, as in SVGF (Schied et al. 2017): a
@@ -340,6 +305,39 @@ void fill_hidden(Lightmap &map, const Chart &c, std::vector<char> &lit)
 }
 
 } // namespace
+
+void polynomial(vec3 d, float out[9])
+{
+	out[0] = 1;
+	out[1] = d.y;
+	out[2] = d.z;
+	out[3] = d.x;
+	out[4] = d.y * d.x;
+	out[5] = d.y * d.z;
+	out[6] = 3 * d.z * d.z - 1;
+	out[7] = d.z * d.x;
+	out[8] = d.x * d.x - d.y * d.y;
+}
+
+// Runs work(0) to work(count - 1) over the threads; false when cancelled.
+bool parallel(int count, int threads, const std::atomic<bool> *cancel, const std::function<void(int)> &work)
+{
+	std::atomic<int> next{0};
+	const auto run = [&] {
+		for (int i; (i = next.fetch_add(1)) < count && !(cancel && cancel->load());) {
+			work(i);
+		}
+	};
+	std::vector<std::thread> others;
+	for (int i = 1; i < threads; ++i) {
+		others.emplace_back(run);
+	}
+	run();
+	for (auto &t : others) {
+		t.join();
+	}
+	return !(cancel && cancel->load());
+}
 
 vec3 Sky::radiance(vec3 d) const
 {
@@ -488,6 +486,9 @@ std::size_t fingerprint(const Room &room, const Options &options)
 	mix(options.probe_samples);
 	mix(options.bounces);
 	mix(options.probe_spacing);
+	mix(options.probe_shift);
+	mix(options.grid_off_surface);
+	mix(options.grid_fit);
 	return std::size_t(h);
 }
 
@@ -541,6 +542,9 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 			lo = {std::min(lo.x, b.lo.x), std::min(lo.y, b.lo.y), std::min(lo.z, b.lo.z)};
 			hi = {std::max(hi.x, b.hi.x), std::max(hi.y, b.hi.y), std::max(hi.z, b.hi.z)};
 		}
+		// A shifted grid starts a step earlier, so that it still covers everything.
+		const auto before = [&](float shift) { return shift > 0 ? (shift - 1) * grid.spacing : 0.0f; };
+		lo += vec3{before(options.probe_shift.x), before(options.probe_shift.y), before(options.probe_shift.z)};
 		const vec3 size = hi - lo;
 		grid.nx = int(std::ceil(size.x / grid.spacing)) + 1;
 		grid.ny = int(std::ceil(size.y / grid.spacing)) + 1;
@@ -591,11 +595,11 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 				// The strata take away most of the variance the paths have as a whole: what is left is seen between
 				// neighbouring strata.
 				const float now[2]{brightness(l.sky), brightness(l.sun)};
-				for (int i = 0; i < 2; ++i) {
+				for (int layer = 0; layer < 2; ++layer) {
 					if (s % 2 == 1) {
-						squares[i] += double(now[i] - before[i]) * double(now[i] - before[i]);
+						squares[layer] += double(now[layer] - before[layer]) * double(now[layer] - before[layer]);
 					}
-					before[i] = now[i];
+					before[layer] = now[layer];
 				}
 			}
 			const double k = 1.0 / (side * side);
@@ -644,9 +648,11 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 		}
 		step(rays);
 	});
+	if (probes_done) {
+		out.finished = make_pixel_grid(room, options, map, lit, grid, threads, cancel);
+	}
 	out.rays = all_rays;
 	out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	out.finished = probes_done;
 	return out;
 }
 

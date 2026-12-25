@@ -57,7 +57,9 @@ void files()
 	const auto bytes = aif::to_bytes(room);
 	const aif::CookedRoom back = aif::from_bytes(bytes.data(), bytes.size());
 	check(aif::to_bytes(back) == bytes, "a room read back writes the same file");
-	check(back.room.boxes.size() == aif::room_layout().boxes.size() && back.balls.size() == 3 && back.probes.probes.size() == room.probes.probes.size(), "all of it is there");
+	check(back.room.boxes.size() == aif::room_layout().boxes.size() && back.balls.size() == 3 && back.probes.probes.size() == room.probes.probes.size() &&
+			  back.probes.fitted.size() == room.probes.probes.size() && back.probes.off_surface == room.probes.off_surface,
+		"all of it is there");
 	// Every texel of the one layer is the two added up, but for rounding.
 	bool adds_up = true;
 	for (std::size_t i = 0; i < room.both.size(); ++i) {
