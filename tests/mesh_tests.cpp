@@ -1,0 +1,481 @@
+// The baker on triangles: its rays against the boxes' own, and its light against the lightmap of the same room.
+#include "bake/bake.h"
+#include "bake/light_grid.h"
+#include "bake/scene.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+using namespace aif::bake;
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const char *what)
+{
+	if (!ok) {
+		std::printf("FAILED: %s\n", what);
+		++failures;
+	}
+}
+
+void near_to(float value, float expected, float tolerance, const char *what)
+{
+	if (!(std::fabs(value - expected) <= tolerance)) {
+		std::printf("FAILED: %s: %.5f, expected %.5f +- %.5f\n", what, double(value), double(expected), double(tolerance));
+		++failures;
+	}
+}
+
+// Numbers that are always the same.
+struct Dice {
+	std::uint32_t state = 12345;
+	float unit()
+	{
+		state = state * 1664525u + 1013904223u;
+		return float(state >> 8) * (1.0f / 16777216.0f);
+	}
+	float between(float lo, float hi) { return lo + (hi - lo) * unit(); }
+	vec3 direction()
+	{
+		const float z = between(-1, 1), a = between(0, 2 * pi), r = std::sqrt(std::max(0.0f, 1 - z * z));
+		return {r * std::cos(a), z, r * std::sin(a)};
+	}
+};
+
+// A turn about the y axis and a move.
+Transform turn(float angle, vec3 origin = {0, 0, 0})
+{
+	const float c = std::cos(angle), s = std::sin(angle);
+	return {{c, 0, -s}, {0, 1, 0}, {s, 0, c}, origin};
+}
+
+Transform after(const Transform &outer, const Transform &inner)
+{
+	return {outer.turned(inner.x), outer.turned(inner.y), outer.turned(inner.z), outer.point(inner.origin)};
+}
+
+// A floor, two walls of a corner, a block and a thin wall that shades part of the floor.
+Room yard()
+{
+	Room room;
+	room.boxes = {{{-3, -0.2f, -3}, {3, 0, 3}, {0.6f, 0.5f, 0.4f}}, {{-3, 0, -3}, {-2.8f, 2, 3}, {0.7f, 0.7f, 0.7f}}, {{-2.8f, 0, -3}, {3, 2, -2.8f}, {0.3f, 0.5f, 0.7f}},
+		{{0.2f, 0, -0.6f}, {1.4f, 1, 0.6f}, {0.7f, 0.3f, 0.3f}}, {{-1.5f, 0, 0.9f}, {-1.4f, 1.5f, 2.4f}, {0.5f, 0.5f, 0.5f}}};
+	room.sun_direction = normalize({0.5f, 0.8f, 0.4f});
+	return room;
+}
+
+Options quick()
+{
+	Options o;
+	o.texels_per_metre = 8;
+	o.samples = 256;
+	o.probe_samples = 1024;
+	o.probe_spacing = 0.5f;
+	return o;
+}
+
+// The rays of the triangles and of the boxes they were made of meet the same things.
+void rays_case()
+{
+	const Room room = yard();
+	const Tracer tracer(scene_of(room));
+	Dice dice;
+	int differ = 0, tried = 0, hits = 0;
+	for (int i = 0; i < 200000; ++i) {
+		const vec3 from{dice.between(-4, 4), dice.between(-1, 3), dice.between(-4, 4)}, d = dice.direction();
+		if (room.inside_a_box(from)) {
+			continue;
+		}
+		const float distance = dice.unit() < 0.5f ? 1e30f : dice.between(0.1f, 6);
+		const bool box = room.blocked(from, d, distance), triangles = tracer.blocked(from, d, distance);
+		const Seen seen = tracer.see(from, d);
+		// What is seen within the distance is what blocks.
+		differ += box != triangles || triangles != (seen.any && seen.t < distance);
+		hits += box;
+		++tried;
+	}
+	std::printf("%d rays, %d blocked, %d differ\n", tried, hits, differ);
+	check(tried > 150000 && hits > tried / 4, "the rays try something");
+	check(differ * 20000 <= tried, "triangles and boxes block the same rays (but for one in 20,000, at an edge)");
+}
+
+// A cube turned an eighth and doubled: where a ray meets it, the side it meets, and its back from inside.
+void turned_case()
+{
+	Scene scene;
+	scene.meshes.push_back(cube_mesh());
+	const float turned = pi / 4, root = std::sqrt(2.0f);
+	Transform place = turn(turned);
+	place.x = place.x * 2, place.y = place.y * 2, place.z = place.z * 2;
+	place.origin = place.turned({-0.5f, -0.5f, -0.5f}); // Its middle at the origin.
+	scene.placements.push_back({0, place, {0.2f, 0.4f, 0.6f}});
+	const Tracer tracer(scene);
+	const Seen out = tracer.see({5, 0, 0.3f}, {-1, 0, 0});
+	check(out.any && !out.back && !out.dead, "met from outside");
+	near_to(out.t, 5 - root + 0.3f, 1e-4f, "where a ray meets a turned cube");
+	near_to(out.normal.x, 1 / root, 1e-4f, "its side's normal, x");
+	near_to(out.normal.z, 1 / root, 1e-4f, "its side's normal, z");
+	near_to(out.albedo.y, 0.4f, 0, "its colour");
+	const Seen in = tracer.see({0, 0, 0}, {1, 0, 0});
+	check(in.any && in.back, "met from inside");
+	near_to(in.t, root, 1e-4f, "how far its side is from its middle");
+	near_to(dot(in.normal, {1, 0, 0}), -1 / root, 1e-4f, "the normal faces the ray");
+	check(!tracer.see({5, 3, 0}, {-1, 0, 0}).any, "missed above it");
+	check(tracer.blocked({5, 0, 0}, {-1, 0, 0}) && !tracer.blocked({5, 0, 0}, {-1, 0, 0}, 3), "blocked only as far as it is");
+	// What shuts a space in: a cube, also when its halves' corners are a hair apart; not a sheet, nor one with its own
+	// back laid on it, nor a cube with a side missing.
+	check(closed(cube_mesh()), "a cube is closed");
+	Mesh apart = cube_mesh();
+	for (std::size_t i = 0; i < apart.positions.size(); i += 2) {
+		apart.positions[i].x = std::nextafter(apart.positions[i].x + 0.250005f, 2.0f) - 0.250005f;
+	}
+	check(closed(apart), "a cube whose corners are a hair apart is closed");
+	Mesh open = cube_mesh();
+	open.indices.resize(open.indices.size() - 6);
+	check(!closed(open), "a cube with a side missing is not");
+	const Mesh sheet{{{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}, {0, 2, 1, 0, 3, 2}};
+	Mesh doubled = sheet;
+	doubled.indices = {0, 2, 1, 0, 3, 2, 0, 1, 2, 0, 2, 3};
+	check(!closed(sheet) && !closed(doubled), "a sheet is not, with its back laid on it or without");
+	// There and back, with a shear.
+	const Transform m{{1, 0.5f, 0}, {0.2f, 2, 0}, {0, 0.3f, 3}, {4, 5, 6}};
+	const vec3 p{0.3f, -0.7f, 1.1f}, back = inverse(m).point(m.point(p));
+	near_to(length(back - p), 0, 1e-5f, "a transform and its inverse");
+	vec3 lo, hi;
+	tracer.bounds(lo, hi);
+	near_to(hi.x, root, 1e-5f, "its bounds");
+	near_to(lo.y, -1, 1e-5f, "its bounds, below");
+}
+
+// A ball of rings. Its lowest ring's corners lie a ten-millionth apart, as sin(pi) leaves them: still a closed mesh.
+Mesh ball_mesh(int rings)
+{
+	Mesh mesh;
+	for (int j = 0; j <= rings; ++j) {
+		for (int i = 0; i < rings * 2; ++i) {
+			const float polar = pi * float(j) / float(rings), around = pi * float(i) / float(rings);
+			mesh.positions.push_back({std::sin(polar) * std::cos(around), std::cos(polar), std::sin(polar) * std::sin(around)});
+		}
+	}
+	const auto at = [rings](int j, int i) { return std::uint32_t(j * rings * 2 + i % (rings * 2)); };
+	for (int j = 0; j < rings; ++j) {
+		for (int i = 0; i < rings * 2; ++i) {
+			for (const std::uint32_t v : {at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j, i), at(j + 1, i + 1), at(j + 1, i)}) {
+				mesh.indices.push_back(v);
+			}
+		}
+	}
+	return mesh;
+}
+
+// The tree over many placements of a mesh of many triangles finds what trying every triangle finds.
+void tree_case()
+{
+	Scene scene;
+	scene.meshes.push_back(ball_mesh(8));
+	scene.meshes.push_back(cube_mesh());
+	Dice dice;
+	const int count = 300;
+	for (int i = 0; i < count; ++i) {
+		Transform place = turn(dice.between(0, 2 * pi), {dice.between(-40, 40), dice.between(0, 6), dice.between(-40, 40)});
+		const float size = dice.between(0.3f, 2);
+		place.x = place.x * size, place.y = place.y * dice.between(0.3f, 2), place.z = place.z * size;
+		scene.placements.push_back({i % 2, place, {0.5f, 0.5f, 0.5f}});
+	}
+	const Tracer tracer(scene);
+	// Every triangle, in the world.
+	struct Corner {
+		vec3 a, e1, e2;
+	};
+	std::vector<Corner> all;
+	for (const Placement &p : scene.placements) {
+		const Mesh &mesh = scene.meshes[std::size_t(p.mesh)];
+		for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+			const vec3 a = p.to_world.point(mesh.positions[mesh.indices[i]]), b = p.to_world.point(mesh.positions[mesh.indices[i + 1]]),
+					   c = p.to_world.point(mesh.positions[mesh.indices[i + 2]]);
+			all.push_back({a, b - a, c - a});
+		}
+	}
+	int differ = 0, hits = 0;
+	const int tries = 3000;
+	for (int i = 0; i < tries; ++i) {
+		const vec3 o{dice.between(-45, 45), dice.between(0, 8), dice.between(-45, 45)}, d = dice.direction();
+		float nearest = 1e30f;
+		for (const Corner &t : all) {
+			const vec3 pv = cross(d, t.e2);
+			const float det = dot(t.e1, pv);
+			if (det == 0) {
+				continue;
+			}
+			const vec3 s = o - t.a, q = cross(s, t.e1);
+			const float u = dot(s, pv) / det, v = dot(d, q) / det, at = dot(t.e2, q) / det;
+			if (u >= 0 && v >= 0 && u + v <= 1 && at > 0 && at < nearest) {
+				nearest = at;
+			}
+		}
+		const Seen seen = tracer.see(o, d);
+		const bool hit = nearest < 1e30f;
+		hits += hit;
+		differ += seen.any != hit || (hit && std::fabs(seen.t - nearest) > 1e-3f * (1 + nearest));
+	}
+	std::printf("%zu triangles in %d placements: %d of %d rays met one, %d differ\n", all.size(), count, hits, tries, differ);
+	check(hits > tries / 20, "the rays meet something");
+	check(differ <= 2, "the tree finds what trying every triangle finds");
+	// How fast, on one thread.
+	const auto start = std::chrono::steady_clock::now();
+	const int timed = 400000;
+	int met = 0;
+	for (int i = 0; i < timed; ++i) {
+		met += tracer.see({dice.between(-45, 45), dice.between(0, 8), dice.between(-45, 45)}, dice.direction()).any;
+	}
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	std::printf("%.2f million rays a second on one thread (%d of %d met something)\n", timed / seconds / 1e6, met, timed);
+}
+
+// How far a grid's light is from a lightmap's on the room's free surfaces, as a part of the light there is. `to`: where
+// the room now stands.
+float off_the_lightmap(const Room &room, const Baked &truth, const Baked &b, const Transform &to)
+{
+	const LightGrid grid = light_grid(b.probes, {3, 3, 3}, 1);
+	double squares = 0, light = 0;
+	for (const Chart &c : truth.lightmap.charts) {
+		const Face face = face_of(room.boxes[std::size_t(c.box)], c.face);
+		for (int y = 1; y + 1 < c.height; ++y) {
+			for (int x = 1; x + 1 < c.width; ++x) {
+				const vec3 at = face.origin + face.edge_u * (float(x) / float(c.width - 1)) + face.edge_v * (float(y) / float(c.height - 1));
+				if (room.inside_a_box(at + face.normal * 1e-3f)) {
+					continue;
+				}
+				const std::size_t texel = std::size_t(c.y + y) * std::size_t(truth.lightmap.width) + std::size_t(c.x + x);
+				const vec3 baked = truth.lightmap.sky[texel] + truth.lightmap.sun[texel] * 3;
+				const vec3 off = look_up(grid, to.point(at), to.turned(face.normal)) - baked;
+				squares += double(dot(off, off));
+				light += double(dot(baked, baked));
+			}
+		}
+	}
+	return float(std::sqrt(squares / light));
+}
+
+// A room baked as triangles gives the light its lightmap holds: as well as the grid fitted to that lightmap does, and
+// still when the room stands turned, which boxes cannot.
+void same_light_case()
+{
+	const Room room = yard();
+	const Options options = quick();
+	const Baked boxes = bake(room, options);
+	const Scene scene = scene_of(room);
+	const Baked triangles = bake(scene, options);
+	check(boxes.finished && triangles.finished, "both finished");
+	check(triangles.lightmap.sky.empty() && triangles.probes.fitted.size() == triangles.probes.probes.size(), "no lightmap, and a fit");
+	check(triangles.probes.nx == boxes.probes.nx && triangles.probes.ny == boxes.probes.ny && triangles.probes.nz == boxes.probes.nz, "the same grid");
+	// The probes: the same places, the same light but for noise.
+	int valid_differs = 0;
+	double squares = 0, light = 0;
+	for (std::size_t i = 0; i < boxes.probes.probes.size() && i < triangles.probes.probes.size(); ++i) {
+		const Probe &p = boxes.probes.probes[i], &q = triangles.probes.probes[i];
+		valid_differs += p.valid != q.valid;
+		const vec3 off = (p.sky[0] + p.sun[0]) - (q.sky[0] + q.sun[0]);
+		squares += double(dot(off, off));
+		light += double(dot(p.sky[0] + p.sun[0], p.sky[0] + p.sun[0]));
+	}
+	const float probes_off = float(std::sqrt(squares / light));
+	const Transform still;
+	const float from_lightmap = off_the_lightmap(room, boxes, boxes, still), from_triangles = off_the_lightmap(room, boxes, triangles, still);
+	std::printf("probes: %d of %zu differ in being inside, light off by %.4f\n", valid_differs, boxes.probes.probes.size(), double(probes_off));
+	std::printf("off the lightmap: the grid fitted to it %.4f, the grid fitted to triangles %.4f\n", double(from_lightmap), double(from_triangles));
+	check(valid_differs == 0, "the same probes are inside things");
+	check(probes_off < 0.02f, "the probes hold the same light");
+	check(from_triangles < from_lightmap * 1.25f + 0.01f, "fitted to the triangles as well as to the lightmap");
+
+	// Mirrored in x, sun and all, by placements that turn their triangles' corners round: lit as it was.
+	const Transform mirror{{-1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 0}};
+	Scene mirrored = scene;
+	for (Placement &p : mirrored.placements) {
+		p.to_world = after(mirror, p.to_world);
+	}
+	mirrored.sun_direction = mirror.turned(scene.sun_direction);
+	const float when_mirrored = off_the_lightmap(room, boxes, bake(mirrored, options), mirror);
+	std::printf("mirrored: %.4f\n", double(when_mirrored));
+	check(when_mirrored < from_lightmap * 1.25f + 0.01f, "a mirrored room is lit as it was");
+
+	// The same room turned 30 degrees about a point, sun and all.
+	const Transform to = turn(pi / 6, {7, 0, -2});
+	Scene turned = scene;
+	for (Placement &p : turned.placements) {
+		p.to_world = after(to, p.to_world);
+	}
+	turned.sun_direction = to.turned(scene.sun_direction);
+	const Baked baked_turned = bake(turned, options);
+	const float when_turned = off_the_lightmap(room, boxes, baked_turned, to);
+	std::printf("turned 30 degrees: %.4f (%d x %d x %d probes, %d x %d x %d before)\n", double(when_turned), baked_turned.probes.nx, baked_turned.probes.ny, baked_turned.probes.nz,
+		boxes.probes.nx, boxes.probes.ny, boxes.probes.nz);
+	check(baked_turned.finished && when_turned < from_lightmap * 2 + 0.02f, "a turned room is lit as it was");
+	check(fingerprint(turned, options) != fingerprint(scene, options), "a turned room is another bake");
+}
+
+// Worked by hand: under a white sky white things are lit 1 wherever they are, and nothing gets into a closed shell.
+void by_hand_case()
+{
+	Scene scene;
+	scene.meshes.push_back(cube_mesh());
+	scene.meshes.push_back(ball_mesh(6));
+	scene.sky = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+	Transform floor;
+	floor.x = {8, 0, 0}, floor.y = {0, 0.2f, 0}, floor.z = {0, 0, 8}, floor.origin = {-4, -0.2f, -4};
+	Transform leaning = turn(0.5f, {-1, 0.9f, 0.5f});
+	leaning.y = normalize({0.3f, 1, 0.1f}) * 1.2f;
+	scene.placements = {{0, floor, {1, 1, 1}}, {0, leaning, {1, 1, 1}}, {1, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1.5f, 1.1f, -1}}, {1, 1, 1}}};
+	Options o = quick();
+	o.bounces = 200;
+	const Baked b = bake(scene, o);
+	const LightGrid grid = light_grid(b.probes, {0, 0, 0}, 1);
+	near_to(look_up(grid, {2, 0, 2}, {0, 1, 0}).x, 1, 0.02f, "the floor in the open");
+	near_to(look_up(grid, {0.6f, 0, -1}, {0, 1, 0}).x, 1, 0.03f, "the floor beside the ball");
+	near_to(look_up(grid, {1.5f, 2.1f, -1}, {0, 1, 0}).x, 1, 0.02f, "the top of the ball");
+	int valid = 0;
+	float furthest = 0;
+	for (const Probe &p : b.probes.probes) {
+		if (p.valid) {
+			++valid;
+			furthest = std::max(furthest, std::fabs(evaluate(p.sky, {0, 1, 0}).x - 1));
+		}
+	}
+	check(valid > 100 && valid < int(b.probes.probes.size()), "some probes are in the open and some inside things");
+	near_to(furthest, 0, 0.02f, "every probe in the open holds 1");
+
+	// A room shut all round: a cube with its faces outwards, and inside it the same cube with its faces inwards. A small
+	// block stands in it, under a sheet that is no solid.
+	Scene shut;
+	shut.meshes.push_back(cube_mesh());
+	Mesh inwards = cube_mesh();
+	for (std::size_t i = 0; i + 2 < inwards.indices.size(); i += 3) {
+		std::swap(inwards.indices[i + 1], inwards.indices[i + 2]);
+	}
+	shut.meshes.push_back(inwards);
+	shut.meshes.push_back({{{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}, {0, 2, 1, 0, 3, 2}}); // Faces up.
+	shut.sky = scene.sky;
+	shut.sun_direction = normalize({0.3f, 1, 0.2f});
+	Transform shell;
+	shell.x = {4, 0, 0}, shell.y = {0, 3, 0}, shell.z = {0, 0, 4}, shell.origin = {-2, 0, -2};
+	Transform lining;
+	lining.x = {3.6f, 0, 0}, lining.y = {0, 2.6f, 0}, lining.z = {0, 0, 3.6f}, lining.origin = {-1.8f, 0.2f, -1.8f};
+	Transform sheet;
+	sheet.x = {3, 0, 0}, sheet.z = {0, 0, 3}, sheet.origin = {-1.5f, 2.2f, -1.5f};
+	shut.placements = {{0, shell, {0.8f, 0.8f, 0.8f}}, {1, lining, {0.8f, 0.8f, 0.8f}}, {0, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {-0.5f, 0.2f, -0.5f}}, {0.8f, 0.8f, 0.8f}},
+		{2, sheet, {0.8f, 0.8f, 0.8f}}};
+	const Tracer tracer(shut);
+	check(tracer.see({0, 2, 0}, {0, 1, 0}).any && !tracer.see({0, 2, 0}, {0, 1, 0}).back, "a sheet from behind is a surface like any other");
+	check(tracer.see({0, 2.9f, 0}, {0, 1, 0}).back, "in the wall, the room's outside is seen from inside");
+	check(!tracer.see({0, 2.5f, 0}, {0, 1, 0}).back, "in the room, its lining is seen from its front");
+	const Baked dark = bake(shut, quick());
+	const LightGrid inside = light_grid(dark.probes, {5, 5, 5}, 1);
+	near_to(look_up(inside, {0, 1.2f, 0}, {0, 1, 0}).x, 0, 1e-3f, "on the block in a room shut all round");
+	near_to(look_up(inside, {1.2f, 0.2f, 1.2f}, {0, 1, 0}).x, 0, 1e-3f, "on its floor, under the sheet");
+	check(look_up(inside, {0, 3, 0}, {0, 1, 0}).x > 0.9f, "on the room's roof");
+}
+
+// The same bytes with one thread and with many; what a fingerprint holds; cancelling; nothing at all.
+void repeatable_case()
+{
+	Scene scene = scene_of(yard());
+	scene.meshes.push_back(ball_mesh(5));
+	scene.placements.push_back({1, turn(1, {1.5f, 2.2f, 1.5f}), {0.4f, 0.4f, 0.4f}});
+	Options one = quick(), many = quick();
+	one.samples = many.samples = 64;
+	one.probe_samples = many.probe_samples = 256;
+	one.sun_steps = many.sun_steps = 3;
+	one.threads = 1;
+	many.threads = 7;
+	const Baked a = bake(scene, one), b = bake(scene, many);
+	bool same = a.finished && b.finished && a.probes.probes.size() == b.probes.probes.size() && a.probes.fitted.size() == b.probes.fitted.size() &&
+				a.probes.fitted_sun_steps.size() == 3 && b.probes.fitted_sun_steps.size() == 3 && a.probes.sun_steps.size() == 3 && b.probes.sun_steps.size() == 3 &&
+				a.rays == b.rays;
+	for (std::size_t i = 0; same && i < a.probes.probes.size(); ++i) {
+		const Probe &p = a.probes.probes[i], &q = b.probes.probes[i], &f = a.probes.fitted[i], &g = b.probes.fitted[i];
+		same = p.valid == q.valid && std::memcmp(p.sky.data(), q.sky.data(), sizeof p.sky) == 0 && std::memcmp(p.sun.data(), q.sun.data(), sizeof p.sun) == 0 &&
+			   std::memcmp(a.probes.sun_steps[1][i].data(), b.probes.sun_steps[1][i].data(), sizeof(Harmonics)) == 0 && std::memcmp(f.sky.data(), g.sky.data(), sizeof f.sky) == 0 &&
+			   std::memcmp(f.sun.data(), g.sun.data(), sizeof f.sun) == 0;
+		for (std::size_t s = 0; same && s < 3; ++s) {
+			same = std::memcmp(a.probes.fitted_sun_steps[s][i].data(), b.probes.fitted_sun_steps[s][i].data(), sizeof(Harmonics)) == 0;
+		}
+	}
+	check(same, "the same bake with one thread and with seven");
+	check(a.fingerprint == b.fingerprint && a.fingerprint == fingerprint(scene, one), "threads are not in the fingerprint");
+	// A day: the sun's height may change without a new bake, and the light follows it.
+	Baked day = a;
+	check(set_sun(day, sun_at(day.sun_azimuth, 0.3f)), "the sun of a day's bake can be moved");
+	bool follows = false;
+	for (std::size_t i = 0; i < a.probes.fitted.size(); ++i) {
+		follows = follows || std::memcmp(a.probes.fitted[i].sun.data(), day.probes.fitted[i].sun.data(), sizeof(Harmonics)) != 0;
+	}
+	check(follows, "and the fitted light follows it");
+	Scene later = scene;
+	later.sun_direction = sun_at(a.sun_azimuth, 0.3f);
+	later.sun_arc = a.sun_azimuth;
+	scene.sun_arc = a.sun_azimuth;
+	check(fingerprint(later, one) == fingerprint(scene, one), "a sun elsewhere on its arc is the same bake");
+	Scene moved = scene;
+	moved.placements[3].to_world.origin.x += 0.01f;
+	check(fingerprint(moved, one) != fingerprint(scene, one), "a moved thing is another bake");
+	moved = scene;
+	moved.meshes[1].positions[3].y += 0.01f;
+	check(fingerprint(moved, one) != fingerprint(scene, one), "a changed mesh is another bake");
+	moved = scene;
+	moved.placements[2].albedo.x += 0.01f;
+	check(fingerprint(moved, one) != fingerprint(scene, one), "a changed colour is another bake");
+	moved = scene;
+	moved.placements[2].two_sided = true;
+	check(fingerprint(moved, one) != fingerprint(scene, one), "a thing lit from both sides is another bake");
+	const std::atomic<bool> cancel = true;
+	const Baked stopped = bake(scene, one, &cancel);
+	check(!stopped.finished, "a cancelled bake says so");
+	Baked copy = stopped;
+	check(!set_sun(copy, sun_at(a.sun_azimuth, 0.3f)), "a cancelled bake's sun is not moved into what it lacks");
+	// Nothing placed, a mesh with a bad index, a placement of no mesh: the open sky.
+	Scene nothing;
+	nothing.sky = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+	nothing.meshes.push_back({{{0, 0, 0}, {1, 0, 0}}, {0, 1, 7}});
+	nothing.placements = {{0, {}, {}}, {5, {}, {}}, {-1, {}, {}}};
+	const Baked sky = bake(nothing, quick());
+	check(sky.finished && sky.probes.probes.size() == 1, "nothing to bake is the open sky");
+	near_to(evaluate(sky.probes.probes[0].sky, {0, 1, 0}).x, 1, 1e-3f, "the open sky's light");
+	Options huge = quick();
+	huge.probe_spacing = 0.05f;
+	Scene wide = scene;
+	wide.placements[0].to_world.x = {1000, 0, 0};
+	bool threw = false;
+	try {
+		bake(wide, huge);
+	} catch (const std::exception &) {
+		threw = true;
+	}
+	check(threw, "a probe grid far too large is refused");
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	const struct {
+		const char *name;
+		void (*run)();
+	} cases[]{{"rays", rays_case}, {"turned", turned_case}, {"tree", tree_case}, {"same_light", same_light_case}, {"by_hand", by_hand_case}, {"repeatable", repeatable_case}};
+	int ran = 0;
+	for (const auto &c : cases) {
+		if (argc < 2 || std::string(argv[1]) == c.name) {
+			c.run();
+			++ran;
+		}
+	}
+	if (!ran) {
+		std::printf("no such case\n");
+		return 2;
+	}
+	return failures ? 1 : 0;
+}

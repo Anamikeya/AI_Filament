@@ -84,6 +84,30 @@ arc, from one horizon over the zenith to the other, and the layer for any height
   adds nothing to that. Why has not been looked into.
 - **Not done:** the phone app and the cooked room still hold one sun; a turning arc through the year; night.
 
+## Triangle meshes
+
+The baker began with boxes that stand straight, which no game's level is made of. `bake(Scene)` (`src/bake/scene.h`) bakes
+meshes of triangles, each placed any number of times, turned, sized, sheared or mirrored. This is the part meant for the
+engine: it needs nothing of the lab (its one tie is `src/bake/vec.h`, the vectors), no window and no graphics API.
+
+- **Rays** go through a tree of boxes over each mesh and another over all the placements, so a mesh placed 20,000 times
+  is held once. 1.6 million rays a second on one thread here.
+- **No lightmap, so no second set of UVs and no unwrapping.** The light on the surfaces is traced at places spread over
+  the triangles, about four across a cell of the grid, and the light grid is fitted to those as it was to the lightmap's
+  texels. Everything that draws from the grid, the shadows of moving things and the moving sun work unchanged.
+- **Solid or sheet:** a mesh that shuts a space in is solid, and no light is inside it; a probe or a place that mostly
+  sees a solid from inside is left out. Any other mesh is a sheet, which stops light from both sides. A placement marked
+  `two_sided` has the light fitted on both its sides.
+- **The same as the boxes:** the test room as triangles blocks the same rays (none of 189,000 differ) and its probes
+  hold the same light. Against the room's own lightmap the grid fitted to the triangles is off by 0.0144, the grid fitted
+  to the lightmap by 0.0131; mirrored 0.0139; **turned 30 degrees, so that no wall follows the grid, 0.0160**.
+- **A district:** 300 m square, 100 buildings each turned its own way and 20,000 small things (11.5 million triangles
+  as placed), 2 m between probes, 128 paths a place and 256 a probe: 554,496 probes in 6.5 minutes on this PC (15 threads),
+  of which the fit takes under one. A third of that across, 27 s.
+- The same bytes with one thread and with many. `tests/mesh_tests.cpp`; `mesh_district` prints the times above.
+- **Not done:** colour from textures (a placement has one colour), cut-out textures, glass, lamps and glowing surfaces;
+  a mesh that is part solid and part sheet counts as a sheet; the lab's own room is still drawn from the box baker.
+
 ## The light grid
 
 | Light grid, fitted | The same grid holding what its probes see | 
@@ -173,7 +197,7 @@ The phone must have USB or wireless debugging on, be unlocked, and be left alone
 
 | Path | What it is |
 |---|---|
-| `src/bake/` | The baker: CPU only, no graphics API. `light_grid.*` fits the grid that pixels read |
+| `src/bake/` | The baker: CPU only, no graphics API. `bake.*` boxes and the lightmap, `scene.*` and `scene_bake.cpp` triangle meshes, `paths.h` the path tracing both share, `light_grid.*` the fit of the grid that pixels read, `vec.h` its one tie to the lab |
 | `src/filament_room.*` | The bridge to Filament: a shared OpenGL context, drawing into the lab's texture |
 | `src/techniques.cpp` | The four techniques, and baking in the background |
 | `src/room.*`, `src/room_layout.*` | The test room: as the lab's objects, and as numbers |

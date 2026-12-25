@@ -7,9 +7,6 @@
 
 namespace aif::bake {
 
-using rimgui::rt::dot;
-using rimgui::rt::length;
-
 namespace {
 
 constexpr int coefficients = 4; // Two bands: an average, and a direction (y, z, x).
@@ -95,33 +92,20 @@ struct Sample {
 
 class Fit {
 public:
-	Fit(const Room &room, const Options &options, const Lightmap &map, const std::vector<char> &lit, ProbeGrid &grid, int threads)
-		: grid_(grid), threads_(threads), filled_(grid.fitted)
+	Fit(ProbeGrid &grid, int threads, const std::vector<SurfaceLight> &surfaces) : grid_(grid), threads_(threads), filled_(grid.fitted)
 	{
 		for (int i = 0; i < 8; ++i) {
 			corner_[i] = (i & 1) + grid.nx * ((i >> 1 & 1) + grid.ny * (i >> 2 & 1));
 		}
-		// The light on the surfaces.
 		std::vector<Sample> samples;
-		for (const Chart &c : map.charts) {
-			const Face face = face_of(room.boxes[std::size_t(c.box)], c.face);
-			const float area = length(face.edge_u) * length(face.edge_v) / float((c.width - 1) * (c.height - 1)) / (grid.spacing * grid.spacing);
-			// About four samples across a cell are enough.
-			const int skip = std::max(int(options.texels_per_metre * grid.spacing / 4), 1);
-			for (int y = std::min(skip / 2, c.height / 2); y < c.height; y += skip) {
-				for (int x = std::min(skip / 2, c.width / 2); x < c.width; x += skip) {
-					const std::size_t texel = std::size_t(c.y + y) * std::size_t(map.width) + std::size_t(c.x + x);
-					if (!lit[texel]) {
-						continue;
-					}
-					Sample s;
-					place(s, face.origin + face.edge_u * (float(x) / float(c.width - 1)) + face.edge_v * (float(y) / float(c.height - 1)) + face.normal * grid.off_surface);
-					s.facing(face.normal);
-					s.light[0] = map.sky[texel], s.light[1] = map.sun[texel];
-					s.weight[0] = s.weight[1] = area * float(skip * skip);
-					samples.push_back(s);
-				}
-			}
+		samples.reserve(surfaces.size());
+		for (const SurfaceLight &surface : surfaces) {
+			Sample s;
+			place(s, surface.at + surface.normal * grid.off_surface);
+			s.facing(surface.normal);
+			s.light[0] = surface.sky, s.light[1] = surface.sun;
+			s.weight[0] = s.weight[1] = surface.area / (grid.spacing * grid.spacing);
+			samples.push_back(s);
 		}
 		// Errors count by how large they are beside all the light there, as eyes and tone mapping have it, for a sun about as
 		// strong as it is on a clear day.
@@ -297,14 +281,13 @@ private:
 
 } // namespace
 
-bool make_pixel_grid(const Room &room, const Options &options, const Lightmap &map, const std::vector<char> &lit, ProbeGrid &grid, int threads,
-	const std::atomic<bool> *cancel, bool sun_only)
+bool make_pixel_grid(const std::vector<SurfaceLight> &surfaces, const Options &options, ProbeGrid &grid, int threads, const std::atomic<bool> *cancel, bool sun_only)
 {
 	grid.off_surface = std::max(options.grid_off_surface, 0.0f) * grid.spacing;
 	grid.fitted = grid.probes;
 	fill_invalid(grid, grid.fitted);
 	if (options.grid_fit && std::min({grid.nx, grid.ny, grid.nz}) >= 2) {
-		Fit fit(room, options, map, lit, grid, threads);
+		Fit fit(grid, threads, surfaces);
 		if (!sun_only) {
 			fit.solve(0, cancel);
 		}
@@ -313,6 +296,28 @@ bool make_pixel_grid(const Room &room, const Options &options, const Lightmap &m
 	return !(cancel && cancel->load());
 }
 
+bool make_pixel_grid(const Room &room, const Options &options, const Lightmap &map, const std::vector<char> &lit, ProbeGrid &grid, int threads,
+	const std::atomic<bool> *cancel, bool sun_only)
+{
+	// The light on the surfaces, from the lightmap.
+	std::vector<SurfaceLight> surfaces;
+	for (const Chart &c : map.charts) {
+		const Face face = face_of(room.boxes[std::size_t(c.box)], c.face);
+		const float area = length(face.edge_u) * length(face.edge_v) / float((c.width - 1) * (c.height - 1));
+		// About four samples across a cell are enough.
+		const int skip = std::max(int(options.texels_per_metre * grid.spacing / 4), 1);
+		for (int y = std::min(skip / 2, c.height / 2); y < c.height; y += skip) {
+			for (int x = std::min(skip / 2, c.width / 2); x < c.width; x += skip) {
+				const std::size_t texel = std::size_t(c.y + y) * std::size_t(map.width) + std::size_t(c.x + x);
+				if (lit[texel]) {
+					surfaces.push_back({face.origin + face.edge_u * (float(x) / float(c.width - 1)) + face.edge_v * (float(y) / float(c.height - 1)), face.normal,
+						area * float(skip * skip), map.sky[texel], map.sun[texel]});
+				}
+			}
+		}
+	}
+	return make_pixel_grid(surfaces, options, grid, threads, cancel, sun_only);
+}
 LightGrid light_grid(const ProbeGrid &grid, vec3 sun, float sky_strength)
 {
 	LightGrid out;

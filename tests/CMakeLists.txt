@@ -5,6 +5,12 @@ foreach(case open_sky furnace closed_box sun_bounce harmonics probe_leak light_g
 	add_test(NAME bake.${case} COMMAND bake_tests ${case})
 endforeach()
 
+add_executable(mesh_tests mesh_tests.cpp)
+target_link_libraries(mesh_tests PRIVATE aif_bake)
+foreach(case rays turned tree same_light by_hand repeatable)
+	add_test(NAME mesh.${case} COMMAND mesh_tests ${case})
+endforeach()
+
 # Two pictures of the same size compared: compare_images a.png b.png [--max-rmse x].
 add_executable(compare_images compare_images.cpp)
 target_link_libraries(compare_images PRIVATE rimgui_rt_core)
@@ -37,3 +43,7 @@ add_test(NAME phone_rehearsal COMMAND ${CMAKE_COMMAND} -DCOOK=$<TARGET_FILE:cook
 	-DMATERIALS=${CMAKE_BINARY_DIR}/bin/materials -DOUT=${CMAKE_BINARY_DIR}/tests/phone_rehearsal
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/phone_rehearsal.cmake WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(phone_rehearsal PROPERTIES RUN_SERIAL ON TIMEOUT 300)
+
+# How long a bake the size of a district takes; run by hand.
+add_executable(mesh_district mesh_district.cpp)
+target_link_libraries(mesh_district PRIVATE aif_bake)

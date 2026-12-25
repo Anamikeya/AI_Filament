@@ -2,6 +2,7 @@
 
 #include "bake/light_grid.h"
 #include "bake/parts.h"
+#include "bake/paths.h"
 
 #include <algorithm>
 #include <chrono>
@@ -12,38 +13,10 @@
 
 namespace aif::bake {
 
-using rimgui::rt::cross;
-using rimgui::rt::dot;
-using rimgui::rt::length;
-using rimgui::rt::normalize;
-using rimgui::rt::pi;
 
 namespace {
 
-constexpr float surface_offset = 1e-3f; // Rays start this far off a surface, in metres.
-
-using Suns = std::vector<vec3>;                 // Towards the sun, for each of its places baked.
 using Layers = std::vector<std::vector<vec3> *>; // Of a lightmap.
-
-// PCG32 (O'Neill 2014), one stream a texel, so the result does not depend on which thread got it.
-struct Random {
-	std::uint64_t state = 0, increment = 1;
-	Random(std::uint64_t seed, std::uint64_t stream) : increment(stream << 1 | 1)
-	{
-		next();
-		state += seed;
-		next();
-	}
-	std::uint32_t next()
-	{
-		const std::uint64_t old = state;
-		state = old * 6364136223846793005ull + increment;
-		const auto shifted = std::uint32_t(((old >> 18) ^ old) >> 27);
-		const auto turn = std::uint32_t(old >> 59);
-		return shifted >> turn | shifted << ((32 - turn) & 31);
-	}
-	float unit() { return float(next() >> 8) * (1.0f / 16777216.0f); }
-};
 
 struct Hit {
 	float t = 1e30f;
@@ -99,68 +72,25 @@ Hit trace(const Room &room, vec3 o, vec3 d)
 	return hit;
 }
 
-void basis(vec3 n, vec3 &t, vec3 &b) // Duff et al. 2017
-{
-	const float sign = std::copysign(1.0f, n.z), a = -1 / (sign + n.z), c = n.x * n.y * a;
-	t = {1 + sign * n.x * n.x * a, sign * c, -sign * n.x};
-	b = {c, sign + n.y * n.y * a, -n.y};
-}
-
-vec3 cosine_direction(vec3 n, float r1, float r2)
-{
-	vec3 t, b;
-	basis(n, t, b);
-	const float r = std::sqrt(r1), a = 2 * pi * r2;
-	return normalize(t * (r * std::cos(a)) + b * (r * std::sin(a)) + n * std::sqrt(std::max(0.0f, 1 - r1)));
-}
-
-struct Light {
-	vec3 sky{0, 0, 0};
-	std::array<vec3, max_sun_steps> sun{}; // One for each place of the sun.
-};
-
-// The radiance arriving at a point along `d`, by layer. One path serves every place of the sun: only the rays towards
-// the sun are its own.
-Light incoming(const Room &room, const Suns &suns, vec3 o, vec3 d, int bounces, Random &random, std::uint64_t &rays)
-{
-	Light out;
-	vec3 throughput{1, 1, 1};
-	for (int bounce = 0;; ++bounce) {
-		++rays;
+// The room as the path tracer sees it.
+struct RoomWorld {
+	const Room &room;
+	Seen see(vec3 o, vec3 d) const
+	{
 		const Hit hit = trace(room, o, d);
-		if (!hit.any) {
-			out.sky += throughput * room.sky.radiance(d);
-			return out;
+		Seen out;
+		out.any = hit.any;
+		out.dead = hit.any && hit.box < 0;
+		out.t = hit.t;
+		out.normal = hit.normal;
+		if (hit.box >= 0) {
+			out.albedo = room.boxes[std::size_t(hit.box)].albedo;
 		}
-		if (hit.box < 0 || bounce >= bounces) {
-			return out;
-		}
-		throughput = throughput * room.boxes[std::size_t(hit.box)].albedo;
-		o = o + d * hit.t + hit.normal * surface_offset;
-		for (std::size_t s = 0; s < suns.size(); ++s) {
-			const float to_sun = dot(hit.normal, suns[s]);
-			if (to_sun > 0) {
-				++rays;
-				if (!room.blocked(o, suns[s])) {
-					out.sun[s] += throughput * (to_sun / pi);
-				}
-			}
-		}
-		const float r1 = random.unit();
-		d = cosine_direction(hit.normal, r1, random.unit());
+		return out;
 	}
-}
-
-// For each polynomial: the harmonic's constant squared, times the cosine lobe's share of its band over pi (1, 2/3, 1/4).
-constexpr float to_irradiance[9]{
-	1 / (4 * pi),
-	3 / (4 * pi) * (2.0f / 3), 3 / (4 * pi) * (2.0f / 3), 3 / (4 * pi) * (2.0f / 3),
-	15 / (4 * pi) / 4, 15 / (4 * pi) / 4, 5 / (16 * pi) / 4, 15 / (4 * pi) / 4, 15 / (16 * pi) / 4};
-
-int square_root(int samples)
-{
-	return std::max(1, int(std::sqrt(double(std::max(samples, 1))) + 1e-6));
-}
+	bool blocked(vec3 o, vec3 d) const { return room.blocked(o, d); }
+	vec3 sky(vec3 d) const { return room.sky.radiance(d); }
+};
 
 // Shelves, tallest charts first.
 void pack(Lightmap &map)
@@ -441,6 +371,11 @@ vec3 ProbeGrid::position(int x, int y, int z) const
 
 Probe ProbeGrid::sample(const Room &room, vec3 point) const
 {
+	return sample([&room](vec3 from, vec3 direction, float distance) { return room.blocked(from, direction, distance); }, point);
+}
+
+Probe ProbeGrid::sample(const Blocked &blocked, vec3 point) const
+{
 	Probe out;
 	if (probes.empty()) {
 		return out;
@@ -460,7 +395,7 @@ Probe ProbeGrid::sample(const Room &room, vec3 point) const
 			}
 			const vec3 to = position(x, y, z) - point;
 			const float distance = length(to);
-			if (must_see && distance > 1e-4f && room.blocked(point, to * (1 / distance), distance)) {
+			if (must_see && distance > 1e-4f && blocked(point, to * (1 / distance), distance)) {
 				continue;
 			}
 			const float fx = gx - float(x0), fy = gy - float(y0), fz = gz - float(z0);
@@ -528,6 +463,39 @@ float arc_of(const Room &room)
 }
 
 } // namespace
+
+void lay_grid(vec3 lo, vec3 hi, const Options &options, ProbeGrid &grid)
+{
+	grid.spacing = std::max(options.probe_spacing, 0.05f);
+	// A shifted grid starts a step earlier, so that it still covers everything.
+	const auto before = [&](float shift) { return shift > 0 ? (shift - 1) * grid.spacing : 0.0f; };
+	lo += vec3{before(options.probe_shift.x), before(options.probe_shift.y), before(options.probe_shift.z)};
+	const vec3 size = hi - lo;
+	grid.nx = int(std::ceil(size.x / grid.spacing)) + 1;
+	grid.ny = int(std::ceil(size.y / grid.spacing)) + 1;
+	grid.nz = int(std::ceil(size.z / grid.spacing)) + 1;
+	if (std::int64_t(grid.nx) * grid.ny * grid.nz > 1'000'000) {
+		throw std::runtime_error("the probe grid would have over a million probes: use a larger spacing");
+	}
+	grid.origin = lo + vec3{0.013f, 0.31f, 0.017f}; // Off the faces of things, which lie on round numbers.
+	grid.probes.assign(std::size_t(grid.nx) * std::size_t(grid.ny) * std::size_t(grid.nz), {});
+}
+
+std::vector<vec3> sun_places(float arc, vec3 direction, const Options &options, Baked &out)
+{
+	const auto steps = std::size_t(std::clamp(options.sun_steps, 1, max_sun_steps));
+	if (steps == 1) {
+		return {direction};
+	}
+	std::vector<vec3> suns;
+	out.sun_azimuth = arc;
+	for (std::size_t s = 0; s < steps; ++s) {
+		// Not quite from the horizon itself, where the sun lights nothing that lies flat.
+		out.sun_angles.push_back(std::clamp(pi * float(s) / float(steps - 1), 0.05f, pi - 0.05f));
+		suns.push_back(sun_at(arc, out.sun_angles.back()));
+	}
+	return suns;
+}
 
 float sun_azimuth(vec3 direction)
 {
@@ -650,16 +618,7 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 	std::vector<char> lit(texels, 0);
 	// The sun's places: where it is, or its heights through a day.
 	const auto steps = std::size_t(std::clamp(options.sun_steps, 1, max_sun_steps));
-	Suns suns{room.sun_direction};
-	if (steps > 1) {
-		out.sun_azimuth = arc_of(room);
-		suns.clear();
-		for (std::size_t s = 0; s < steps; ++s) {
-			// Not quite from the horizon itself, where the sun lights nothing that lies flat.
-			out.sun_angles.push_back(std::clamp(pi * float(s) / float(steps - 1), 0.05f, pi - 0.05f));
-			suns.push_back(sun_at(out.sun_azimuth, out.sun_angles.back()));
-		}
-	}
+	const Suns suns = sun_places(arc_of(room), room.sun_direction, options, out);
 	std::vector<std::vector<vec3>> sun_layers(steps, std::vector<vec3>(texels));
 	// Of each texel's brightness; the sky's first.
 	std::vector<std::vector<float>> variance(steps + 1, std::vector<float>(texels, 0.0f));
@@ -686,18 +645,7 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 			lo = {std::min(lo.x, b.lo.x), std::min(lo.y, b.lo.y), std::min(lo.z, b.lo.z)};
 			hi = {std::max(hi.x, b.hi.x), std::max(hi.y, b.hi.y), std::max(hi.z, b.hi.z)};
 		}
-		// A shifted grid starts a step earlier, so that it still covers everything.
-		const auto before = [&](float shift) { return shift > 0 ? (shift - 1) * grid.spacing : 0.0f; };
-		lo += vec3{before(options.probe_shift.x), before(options.probe_shift.y), before(options.probe_shift.z)};
-		const vec3 size = hi - lo;
-		grid.nx = int(std::ceil(size.x / grid.spacing)) + 1;
-		grid.ny = int(std::ceil(size.y / grid.spacing)) + 1;
-		grid.nz = int(std::ceil(size.z / grid.spacing)) + 1;
-		if (std::int64_t(grid.nx) * grid.ny * grid.nz > 1'000'000) {
-			throw std::runtime_error("the probe grid would have over a million probes: use a larger spacing");
-		}
-		grid.origin = lo + vec3{0.013f, 0.31f, 0.017f}; // Off the boxes' faces, which lie on round numbers.
-		grid.probes.resize(std::size_t(grid.nx) * std::size_t(grid.ny) * std::size_t(grid.nz));
+		lay_grid(lo, hi, options, grid);
 	}
 
 	const int total = int(rows.size() + grid.probes.size());
@@ -733,7 +681,7 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 			for (int s = 0; s < side * side; ++s) {
 				const float r1 = (float(s % side) + random.unit()) / float(side);
 				const float r2 = (float(s / side) + random.unit()) / float(side);
-				const Light l = incoming(room, suns, from, cosine_direction(face.normal, r1, r2), options.bounces, random, rays);
+				const Light l = incoming(RoomWorld{room}, suns, from, cosine_direction(face.normal, r1, r2), options.bounces, random, rays);
 				// The strata take away most of the variance the paths have as a whole: what is left is seen between
 				// neighbouring strata.
 				for (std::size_t layer = 0; layer <= steps; ++layer) {
@@ -798,7 +746,7 @@ Baked bake(const Room &room, const Options &options, const std::atomic<bool> *ca
 				const float a = 2 * pi * (float(s / probe_side) + random.unit()) / float(probe_side);
 				const float r = std::sqrt(std::max(0.0f, 1 - z * z));
 				const vec3 d{r * std::cos(a), z, r * std::sin(a)};
-				const Light l = incoming(room, suns, from, d, options.bounces, random, rays);
+				const Light l = incoming(RoomWorld{room}, suns, from, d, options.bounces, random, rays);
 				float p[9];
 				polynomial(d, p);
 				for (std::size_t k = 0; k < 9; ++k) {

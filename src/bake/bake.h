@@ -16,18 +16,16 @@
 // azimuth) then needs a new bake.
 //
 // Values are irradiance / pi: what a white Lambert surface reflects. The colour drawn is albedo * value.
-#include <rimgui/rt/math.h>
+#include "bake/vec.h"
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace aif::bake {
-
-using rimgui::rt::vec2;
-using rimgui::rt::vec3;
 
 constexpr int max_sun_steps = 16;
 
@@ -106,6 +104,9 @@ struct ProbeGrid {
 	// The light at a point: the eight probes round it, leaving out those inside boxes and those the point cannot see
 	// (through a wall), which is what keeps light from leaking between rooms.
 	Probe sample(const Room &room, vec3 point) const;
+	// The same in any world: whether something is between a point and `distance` along a unit direction.
+	using Blocked = std::function<bool(vec3 point, vec3 direction, float distance)>;
+	Probe sample(const Blocked &blocked, vec3 point) const;
 };
 
 struct Baked {

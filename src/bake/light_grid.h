@@ -30,6 +30,16 @@ struct LightGrid {
 	bool fits(std::size_t limit) const { return std::size_t(nx) <= limit && std::size_t(ny) * 3 <= limit && std::size_t(nz) <= limit; }
 };
 
+// The light known at a place on a surface: its two layers, and the area it stands for, in square metres.
+struct SurfaceLight {
+	vec3 at, normal;
+	float area = 0;
+	vec3 sky, sun;
+};
+// Makes ProbeGrid::fitted from the light on surfaces and the probes' two layers. `sun_only`: the sky's fit is not worked
+// out (and what `fitted` holds of the sky is not to be used). False when cancelled.
+bool make_pixel_grid(const std::vector<SurfaceLight> &, const Options &, ProbeGrid &, int threads, const std::atomic<bool> *cancel, bool sun_only = false);
+// The same, with the light on the surfaces taken from a room's lightmap. `lit`: which texels hold light of their own.
 // Makes ProbeGrid::fitted from the lightmap's and the probes' two layers. `lit`: which texels hold light of their own.
 // `sun_only`: the sky's fit is not worked out (and what `fitted` holds of the sky is not to be used). False when cancelled.
 bool make_pixel_grid(const Room &, const Options &, const Lightmap &, const std::vector<char> &lit, ProbeGrid &, int threads, const std::atomic<bool> *cancel,

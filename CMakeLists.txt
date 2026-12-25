@@ -31,7 +31,7 @@ add_subdirectory(rimgui)
 include(cmake/Filament.cmake)
 
 # The baker: no graphics API, so its answers can be tested on their own.
-add_library(aif_bake STATIC src/bake/bake.h src/bake/bake.cpp src/bake/parts.h src/bake/light_grid.h src/bake/light_grid.cpp)
+add_library(aif_bake STATIC src/bake/bake.h src/bake/bake.cpp src/bake/parts.h src/bake/paths.h src/bake/vec.h src/bake/light_grid.h src/bake/light_grid.cpp src/bake/scene.h src/bake/scene.cpp src/bake/scene_bake.cpp)
 target_include_directories(aif_bake PUBLIC src)
 target_link_libraries(aif_bake PUBLIC rimgui_rt_core)
 
