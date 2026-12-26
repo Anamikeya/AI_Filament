@@ -40,8 +40,8 @@ struct MeshShot {
 class MeshView {
 public:
 	// `file`: the bytes of a material by name ("grid.filamat"). `sun`: its irradiance facing it. Surfaces are drawn flat, as
-	// the baker takes them. Throws when something cannot be made, and for placements that are two-sided: not drawn yet.
-	MeshView(filament::Engine &, const bake::Scene &, bake::LightGrid, rimgui::rt::vec3 sun, float sky_strength, const std::vector<Mover> &,
+	// the baker takes them. `objects`: Baked::objects, for placements with a light of their own; may be empty. Throws when something cannot be made, and for placements that are two-sided: not drawn yet.
+	MeshView(filament::Engine &, const bake::Scene &, bake::LightGrid, const std::vector<bake::Probe> &objects, rimgui::rt::vec3 sun, float sky_strength, const std::vector<Mover> &,
 		const std::function<std::vector<char>(const char *)> &file);
 	~MeshView();
 	MeshView(const MeshView &) = delete;
@@ -49,6 +49,7 @@ public:
 
 	Picture take_picture(const Eye &, const MeshShot &);
 	std::size_t grid_bytes() const;
+	std::size_t materials() const; // Material instances the grid's picture is drawn with.
 
 private:
 	struct Impl;

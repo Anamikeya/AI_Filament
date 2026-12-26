@@ -122,22 +122,29 @@ each view, that comes nearest the path-traced picture, which no game can have. R
 
 | | Street | From above |
 |---|---|---|
-| Light grid, 2 m between probes (1.27 MB) | 0.048 | 0.015 |
+| Light grid, 2 m between probes (1.27 MB), small things by a light of their own | 0.036 | 0.013 |
+| Light grid for everything that stands still | 0.048 | 0.015 |
 | One ambient light, its best level | 0.070 | 0.022 |
 | What moves: light from the probes it sees | 0.033 | |
 | What moves: one ambient light | 0.074 | |
 
-On a smaller district (60 m), closer probes bring the street from 0.047 (2 m, 0.42 MB) to 0.033 (1 m, 3.1 MB); the best
-ambient light stays at 0.061. That light's best level is 0.9 of the sky's in the street and 1.5 from above: one number
-cannot serve both.
+On a smaller district (60 m), with everything in the grid, closer probes bring the street from 0.047 (2 m, 0.42 MB) to 0.033
+(1 m, 3.1 MB). The one ambient light's best level is 0.9 of the sky's in that street and 1.5 from above: one number cannot
+serve both.
 
-**What is still wrong:** small things that stand still. The balls strewn about are smaller than a cell of the grid and get
-blotches, some black, where the picture shows even light. In the 90 m street the bounced light alone is therefore *further*
-off with the grid (0.128) than with the ambient light (0.084); the direct sun covers the worst of it in the full picture.
-`district_pictures` says FAILED for that view, and should until it is mended. Such things could take their light from
-the probes they see, once an object, as what moves does; that is not tried yet.
+**Small things have a light of their own** (`Options::object_size`, in parts of the spacing; off unless asked for,
+`district_pictures` uses 1). A thing smaller than a cell of the grid got blotches from it, some black. Now the light is traced
+at 64 places over each such thing and kept as nine colours (108 bytes) by the way a surface faces (`Baked::objects`); it is
+drawn as what moves is, with no texture read, and the grid is fitted without it. The bounced light alone in the 90 m street
+went from 0.128 to 0.038 (the best ambient light: 0.084), and the bake takes no longer to speak of (33 s, was 31).
 
-Two faults this scene showed that the test room had not:
+- **What it costs:** a material instance a thing, 1,813 for this district where 13 did. What that costs to draw is not
+  measured, on a PC or a phone; drawing many copies of a mesh in one call would need the nine colours in a buffer instead.
+- **What is still wrong:** the ground between things that stand close gets soft dark smudges where the picture has none.
+  A light by direction only does not change along a thing: one half in a doorway's light is lit evenly.
+  One that stands half under ground made of an open sheet (not a solid) is lit too dark, as its places below count too.
+
+Two more faults this scene showed that the test room had not:
 
 - **The fit left too much open.** Where few surfaces say what the light is, it gave probes any value at all, and round
   things came out black and blue. Every probe now keeps a little of what it saw (`Options::grid_hold`, 0.003; it was

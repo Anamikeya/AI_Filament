@@ -19,11 +19,127 @@ namespace {
 struct Place {
 	vec3 at, normal;
 	float area = 0;
+	int object = -1; // The placement whose own light this is for; -1: the grid's.
+};
+
+constexpr int object_places = 64; // On a thing with a light of its own.
+
+void place_on_object(const Mesh &mesh, const Transform &to_world, float facing, bool both, int object, std::vector<Place> &places)
+{
+	struct Corner {
+		vec3 a, b, c, n;
+	};
+	std::vector<Corner> triangles;
+	std::vector<double> until; // The area up to and with each.
+	double area = 0;
+	for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+		if (std::max({mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]}) >= mesh.positions.size()) {
+			continue;
+		}
+		const vec3 a = to_world.point(mesh.positions[mesh.indices[i]]), b = to_world.point(mesh.positions[mesh.indices[i + 1]]),
+				   c = to_world.point(mesh.positions[mesh.indices[i + 2]]);
+		const vec3 n = cross(b - a, c - a) * facing;
+		if (!(length(n) > 0)) {
+			continue;
+		}
+		area += double(0.5f * length(n));
+		triangles.push_back({a, b, c, normalize(n)});
+		until.push_back(area);
+	}
+	if (triangles.empty()) {
+		return;
+	}
+	Random random(std::uint64_t(object), 4);
+	for (int k = 0; k < object_places; ++k) {
+		const double here = area * (double(k) + double(random.unit())) / object_places;
+		const auto t = std::min(std::size_t(std::upper_bound(until.begin(), until.end(), here) - until.begin()), triangles.size() - 1);
+		const float root = std::sqrt(random.unit()), r2 = random.unit();
+		const Corner &c = triangles[t];
+		const float side = both && (k & 1) ? -1.0f : 1.0f;
+		places.push_back({c.a * (1 - root) + c.b * (root * (1 - r2)) + c.c * (root * r2), c.n * side, float(area / object_places), object});
+	}
+}
+
+// Which placements are small enough for a light of their own.
+std::vector<char> own_light(const Scene &scene, float largest)
+{
+	std::vector<char> own(scene.placements.size(), 0);
+	for (std::size_t i = 0; i < own.size(); ++i) {
+		const Placement &p = scene.placements[i];
+		if (!(largest > 0) || p.mesh < 0 || std::size_t(p.mesh) >= scene.meshes.size() || scene.meshes[std::size_t(p.mesh)].positions.empty()) {
+			continue;
+		}
+		vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+		for (const vec3 &v : scene.meshes[std::size_t(p.mesh)].positions) {
+			const vec3 at = p.to_world.point(v);
+			lo = {std::min(lo.x, at.x), std::min(lo.y, at.y), std::min(lo.z, at.z)};
+			hi = {std::max(hi.x, at.x), std::max(hi.y, at.y), std::max(hi.z, at.z)};
+		}
+		const vec3 size = hi - lo;
+		own[i] = std::max({size.x, size.y, size.z}) <= largest;
+	}
+	return own;
+}
+
+// The harmonics that give the light at some places back best, by the way each faces. The finer a band, the more it is
+// held to nothing: what faces one way only says little of the others.
+class ObjectFit {
+public:
+	void add(vec3 normal)
+	{
+		std::array<float, 9> p;
+		polynomial(normal, p.data());
+		facing_.push_back(p);
+		for (std::size_t i = 0; i < 9; ++i) {
+			for (std::size_t j = 0; j < 9; ++j) {
+				a_[i][j] += double(p[i]) * double(p[j]);
+			}
+		}
+	}
+	Harmonics solve(const std::vector<vec3> &light) const
+	{
+		Harmonics out{};
+		const auto count = double(facing_.size());
+		if (facing_.empty()) {
+			return out;
+		}
+		double m[9][12]{};
+		for (std::size_t i = 0; i < 9; ++i) {
+			for (std::size_t j = 0; j < 9; ++j) {
+				m[i][j] = a_[i][j] / count;
+			}
+			m[i][i] += i == 0 ? 1e-6 : i < 4 ? 1e-3 : 5e-3;
+			for (std::size_t s = 0; s < facing_.size(); ++s) {
+				const double w = double(facing_[s][i]) / count;
+				m[i][9] += w * double(light[s].x), m[i][10] += w * double(light[s].y), m[i][11] += w * double(light[s].z);
+			}
+		}
+		for (std::size_t c = 0; c < 9; ++c) { // Symmetric and positive: no need to look for a pivot.
+			for (std::size_t r = 0; r < 9; ++r) {
+				if (r == c) {
+					continue;
+				}
+				const double f = m[r][c] / m[c][c];
+				for (std::size_t k = c; k < 12; ++k) {
+					m[r][k] -= f * m[c][k];
+				}
+			}
+		}
+		for (std::size_t i = 0; i < 9; ++i) {
+			out[i] = {float(m[i][9] / m[i][i]), float(m[i][10] / m[i][i]), float(m[i][11] / m[i][i])};
+		}
+		return out;
+	}
+
+private:
+	double a_[9][9]{};
+	std::vector<std::array<float, 9>> facing_;
 };
 
 // Places spread over every triangle, about `across` to a metre each way; small triangles take turns, so that many of them
 // together still have the places their area asks for. Always the same for the same scene.
-std::vector<Place> places_on(const Scene &scene, float across)
+// The placements in `own` get `object_places` each, spread evenly over their area.
+std::vector<Place> places_on(const Scene &scene, float across, const std::vector<char> &own)
 {
 	std::vector<Place> places;
 	const float density = across * across;
@@ -40,6 +156,12 @@ std::vector<Place> places_on(const Scene &scene, float across)
 		// A mirrored placement turns the corners' order round: the front is still the mesh's own.
 		const float facing = dot(p.to_world.x, cross(p.to_world.y, p.to_world.z)) < 0 ? -1.0f : 1.0f;
 		const bool both = p.two_sided && !is_closed[std::size_t(p.mesh)];
+		const auto index = std::size_t(&p - scene.placements.data());
+		if (own[index]) {
+			triangle += mesh.indices.size() / 3;
+			place_on_object(mesh, p.to_world, facing, both, int(index), places);
+			continue;
+		}
 		for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3, ++triangle) {
 			if (std::max({mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]}) >= mesh.positions.size()) {
 				continue;
@@ -131,10 +253,11 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 	const Suns suns = sun_places(arc, scene.sun_direction, options, out);
 	const std::size_t steps = suns.size();
 
-	const std::vector<Place> places = places_on(scene, 4 / grid.spacing);
+	const std::vector<char> own = own_light(scene, options.object_size * grid.spacing);
+	const std::vector<Place> places = places_on(scene, 4 / grid.spacing, own);
 	// Each place holds a colour a layer: 2 GB of them is where this stops.
 	if (places.size() * (steps + 1) > 170'000'000) {
-		throw std::runtime_error("the scene has too many places to light: use a larger probe spacing or fewer sun heights");
+		throw std::runtime_error("the scene has too many places to light: use a larger probe spacing, fewer sun heights, or a smaller object_size where small things are many");
 	}
 	std::vector<vec3> sky(places.size());
 	std::vector<std::vector<vec3>> sun(steps, std::vector<vec3>(places.size()));
@@ -150,7 +273,8 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 		}
 	};
 
-	const int side = std::max(square_root(options.samples), 1);
+	// A thing's own light is made of many places: a quarter of the paths each is enough.
+	const int place_side = std::max(square_root(options.samples), 1), object_side = std::max(place_side / 2, 1);
 	const bool places_done = parallel(int(places.size()), threads, cancel, [&](int i) {
 		const Place &place = places[std::size_t(i)];
 		const vec3 from = place.at + place.normal * surface_offset;
@@ -158,6 +282,7 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 		std::uint64_t rays = 0;
 		double sum[3 + 3 * max_sun_steps]{};
 		int backs = 0;
+		const int side = place.object < 0 ? place_side : object_side;
 		for (int s = 0; s < side * side; ++s) {
 			const float r1 = (float(s % side) + random.unit()) / float(side), r2 = (float(s / side) + random.unit()) / float(side);
 			bool back = false;
@@ -227,11 +352,50 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 		step(rays);
 	});
 	if (probes_done) {
+		if (options.object_size > 0) {
+			out.objects.assign(scene.placements.size(), {});
+			if (steps > 1) {
+				out.object_sun_steps.assign(steps, std::vector<Harmonics>(out.objects.size()));
+			}
+			std::vector<vec3> light;
+			for (std::size_t from = 0; from < places.size();) {
+				std::size_t to = from + 1;
+				if (places[from].object >= 0) {
+					const auto object = std::size_t(places[from].object);
+					ObjectFit fit;
+					for (to = from; to < places.size() && places[to].object == places[from].object; ++to) {
+						if (lit[to]) {
+							fit.add(places[to].normal);
+						}
+					}
+					const auto solve = [&](const std::vector<vec3> &layer) {
+						light.clear();
+						for (std::size_t i = from; i < to; ++i) {
+							if (lit[i]) {
+								light.push_back(layer[i]);
+							}
+						}
+						return fit.solve(light);
+					};
+					// One with no place in the open, buried but for a tip, is left to the grid.
+					out.objects[object].valid = std::find(lit.begin() + std::ptrdiff_t(from), lit.begin() + std::ptrdiff_t(to), char(1)) != lit.begin() + std::ptrdiff_t(to);
+					out.objects[object].sky = solve(sky);
+					if (steps == 1) {
+						out.objects[object].sun = solve(sun[0]);
+					} else {
+						for (std::size_t s = 0; s < steps; ++s) {
+							out.object_sun_steps[s][object] = solve(sun[s]);
+						}
+					}
+				}
+				from = to;
+			}
+		}
 		// The light on the surfaces, for the layers to be fitted now.
 		const auto surfaces = [&](const std::vector<vec3> &sun_layer) {
 			std::vector<SurfaceLight> light;
 			for (std::size_t i = 0; i < places.size(); ++i) {
-				if (lit[i]) {
+				if (lit[i] && places[i].object < 0) {
 					light.push_back({places[i].at, places[i].normal, places[i].area, sky[i], sun_layer[i]});
 				}
 			}

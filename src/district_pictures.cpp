@@ -1,7 +1,7 @@
 // A district of triangle meshes (district.h), baked, drawn by Filament with the light grid and with one ambient light, and
 // held against a path-traced picture of the same view. No window.
 //   district_pictures <materials folder> <out folder> [--side metres] [--spacing metres] [--size WxH] [--paths n]
-//     [--places n] [--probes n] [--hold x] [--max-error x]
+//     [--places n] [--probes n] [--hold x] [--objects x] [--max-error x]
 // The errors are root mean squares in display values, 0 to 1. The one ambient light is given the level, by channel and for
 // each view, that comes nearest the path-traced picture: no author could set it better. Exit 1 when the grid is further
 // off than --max-error anywhere, or no nearer than the ambient light: over all, on what moves,
@@ -33,7 +33,7 @@ constexpr vec3 sun{12, 11.52f, 10.8f}; // The lab's room's sun and sky.
 constexpr float sky_strength = 1, exposure = 0.6f;
 
 struct Settings {
-	float side = 90, spacing = 2, hold = bake::Options{}.grid_hold, max_error = 0;
+	float side = 90, spacing = 2, hold = bake::Options{}.grid_hold, objects = 1, max_error = 0;
 	int width = 640, height = 360, paths = 144, places = 144, probes = 576; // About a minute.
 };
 
@@ -131,6 +131,7 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 	options.samples = s.places;
 	options.probe_samples = s.probes;
 	options.grid_hold = s.hold;
+	options.object_size = s.objects;
 	const bake::Baked baked = bake::bake(scene, options);
 	std::printf("%.0f m, %zu placements: %d x %d x %d points, baked in %.1f s\n", double(s.side), scene.placements.size(), baked.probes.nx, baked.probes.ny, baked.probes.nz, baked.seconds);
 
@@ -159,11 +160,15 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 		filament::Engine *engine;
 		~Closing() { filament::Engine::destroy(engine); }
 	} closing{engine};
-	MeshView view(*engine, scene, bake::light_grid(baked.probes, sun, sky_strength), sun, sky_strength, movers, [&](const char *name) {
+	MeshView view(*engine, scene, bake::light_grid(baked.probes, sun, sky_strength), baked.objects, sun, sky_strength, movers, [&](const char *name) {
 		std::ifstream in(materials / name, std::ios::binary);
 		return std::vector<char>{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 	});
-	std::printf("the grid's texture: %.2f MB\n", double(view.grid_bytes()) / 1e6);
+	std::size_t own = 0;
+	for (const bake::Probe &o : baked.objects) {
+		own += std::size_t(o.valid);
+	}
+	std::printf("the grid's texture: %.2f MB; %zu things with a light of their own; %zu material instances\n", double(view.grid_bytes()) / 1e6, own, view.materials());
 
 	const std::pair<const char *, Eye> eyes[]{
 		{"street", {{street, 1.7f, s.side / 2 - 14}, {street, 2.6f, -s.side / 2}, 62}},
@@ -252,6 +257,8 @@ int main(int argc, char **argv)
 			s.probes = std::atoi(value);
 		} else if (what == "--hold") {
 			s.hold = float(std::atof(value));
+		} else if (what == "--objects") {
+			s.objects = float(std::atof(value));
 		} else if (what == "--max-error") {
 			s.max_error = float(std::atof(value));
 		} else {
@@ -259,7 +266,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (!good || s.side < 60 || !(s.spacing > 0) || s.paths < 1 || s.places < 1 || s.probes < 1 || s.width < 1 || s.height < 1 || s.width > 8192 || s.height > 8192) {
-		std::printf("district_pictures <materials folder> <out folder> [--side metres, 60 or more] [--spacing metres] [--size WxH] [--paths n] [--places n] [--probes n] [--hold x] [--max-error x]\n");
+		std::printf("district_pictures <materials folder> <out folder> [--side metres, 60 or more] [--spacing metres] [--size WxH] [--paths n] [--places n] [--probes n] [--hold x] [--objects x] [--max-error x]\n");
 		return 2;
 	}
 	try {

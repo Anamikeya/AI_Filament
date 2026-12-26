@@ -46,7 +46,7 @@ set_tests_properties(phone_rehearsal PROPERTIES RUN_SERIAL ON TIMEOUT 300)
 
 # A district of meshes drawn with its grid, against the path-traced picture: nearer than the best ambient light, movers too.
 add_test(NAME district_pictures COMMAND district_pictures ${CMAKE_BINARY_DIR}/bin/materials ${CMAKE_BINARY_DIR}/tests/district_small
-	--side 60 --size 320x180 --paths 64 --places 64 --probes 256 --max-error 0.055)
+	--side 60 --size 320x180 --paths 64 --places 64 --probes 256 --max-error 0.045)
 set_tests_properties(district_pictures PROPERTIES RUN_SERIAL ON TIMEOUT 300)
 
 # How long a bake the size of a district takes; run by hand.

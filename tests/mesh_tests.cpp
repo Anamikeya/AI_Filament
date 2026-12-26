@@ -391,6 +391,7 @@ void repeatable_case()
 	one.samples = many.samples = 64;
 	one.probe_samples = many.probe_samples = 256;
 	one.sun_steps = many.sun_steps = 3;
+	one.object_size = many.object_size = 3;
 	one.threads = 1;
 	many.threads = 7;
 	const Baked a = bake(scene, one), b = bake(scene, many);
@@ -406,6 +407,14 @@ void repeatable_case()
 			same = std::memcmp(a.probes.fitted_sun_steps[s][i].data(), b.probes.fitted_sun_steps[s][i].data(), sizeof(Harmonics)) == 0;
 		}
 	}
+	std::size_t own = 0;
+	same = same && a.objects.size() == b.objects.size() && a.object_sun_steps.size() == 3 && b.object_sun_steps.size() == 3;
+	for (std::size_t i = 0; same && i < a.objects.size(); ++i) {
+		own += std::size_t(a.objects[i].valid);
+		same = a.objects[i].valid == b.objects[i].valid && std::memcmp(a.objects[i].sky.data(), b.objects[i].sky.data(), sizeof(Harmonics)) == 0 &&
+			   std::memcmp(a.objects[i].sun.data(), b.objects[i].sun.data(), sizeof(Harmonics)) == 0;
+	}
+	check(own > 0 && own < a.objects.size(), "some things have a light of their own");
 	check(same, "the same bake with one thread and with seven");
 	check(a.fingerprint == b.fingerprint && a.fingerprint == fingerprint(scene, one), "threads are not in the fingerprint");
 	// A day: the sun's height may change without a new bake, and the light follows it.
@@ -416,6 +425,11 @@ void repeatable_case()
 		follows = follows || std::memcmp(a.probes.fitted[i].sun.data(), day.probes.fitted[i].sun.data(), sizeof(Harmonics)) != 0;
 	}
 	check(follows, "and the fitted light follows it");
+	bool objects_follow = false;
+	for (std::size_t i = 0; i < a.objects.size(); ++i) {
+		objects_follow = objects_follow || std::memcmp(a.objects[i].sun.data(), day.objects[i].sun.data(), sizeof(Harmonics)) != 0;
+	}
+	check(objects_follow, "and so does the things' own");
 	Scene later = scene;
 	later.sun_direction = sun_at(a.sun_azimuth, 0.3f);
 	later.sun_arc = a.sun_azimuth;
@@ -480,6 +494,7 @@ void small_things_case()
 	// The light on their sides and tops, path-traced here: the same places for every bake.
 	struct Known {
 		vec3 at, normal, light;
+		std::size_t thing;
 	};
 	std::vector<Known> known;
 	const Suns suns{scene.sun_direction};
@@ -499,7 +514,7 @@ void small_things_case()
 				backs += back;
 			}
 			if (backs < 64) { // Not inside another.
-				known.push_back({at, n, sum});
+				known.push_back({at, n, sum, i});
 			}
 		}
 	}
@@ -520,6 +535,46 @@ void small_things_case()
 	check(known.size() > 200, "most sides are in the open");
 	check(held < 0.2f, "small things get about their own light");
 	check(loose > 1.3f * held, "hardly held they do not, so the test can tell");
+	// Each with a light of its own.
+	o.grid_hold = Options{}.grid_hold;
+	o.object_size = 1;
+	const Baked b = bake(scene, o);
+	check(b.objects.size() == scene.placements.size() && !b.objects[0].valid && !b.objects[1].valid && !b.objects[2].valid, "the ground and the buildings are lit from the grid");
+	double squares = 0, light = 0;
+	bool all = b.objects.size() == scene.placements.size();
+	for (const Known &k : known) {
+		all = all && b.objects[k.thing].valid;
+		if (all) {
+			const Probe &own = b.objects[k.thing];
+			const vec3 d = k.light - (evaluate(own.sky, k.normal) + evaluate(own.sun, k.normal) * 12.0f);
+			squares += double(dot(d, d));
+			light += double(dot(k.light, k.light));
+		}
+	}
+	const float by_itself = float(std::sqrt(squares / light));
+	std::printf("with a light of their own %.3f\n", double(by_itself));
+	check(all, "the small things have a light of their own");
+	check(by_itself < 0.6f * held, "which is nearer than the grid");
+	Options none = o;
+	none.object_size = 0;
+	check(bake(scene, none).objects.empty(), "not asked for, there are none");
+	check(fingerprint(scene, o) != fingerprint(scene, none), "the size is part of the fingerprint");
+	// Nothing but small things, one of them a sheet seen from both sides: nothing is left to fit the grid to.
+	Scene few;
+	few.sky = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+	few.meshes = {cube_mesh(), {{{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}, {0, 2, 1, 0, 3, 2}}};
+	// The last is buried in the first.
+	few.placements = {{0, {}, {1, 1, 1}}, {1, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 3, 0}}, {1, 1, 1}, true}, {7, {}, {}},
+		{0, {{0.2f, 0, 0}, {0, 0.2f, 0}, {0, 0, 0.2f}, {0.4f, 0.4f, 0.4f}}, {1, 1, 1}}};
+	Options white = o;
+	white.bounces = 100;
+	const Baked f = bake(few, white);
+	check(f.finished && f.objects.size() == 4 && f.objects[0].valid && f.objects[1].valid && !f.objects[2].valid, "two small things and a placement of nothing");
+	check(f.objects.size() == 4 && !f.objects[3].valid, "a buried thing has no light of its own");
+	for (const vec3 n : {vec3{0, 1, 0}, vec3{0, -1, 0}}) {
+		near_to(evaluate(f.objects[0].sky, n).x, 1, 0.02f, "a white cube in a white sky");
+		near_to(evaluate(f.objects[1].sky, n).x, 1, 0.02f, "a white sheet in a white sky, both sides");
+	}
 	Options other = o;
 	other.grid_hold = 0.5f;
 	check(fingerprint(scene, o) != fingerprint(scene, other), "the hold is part of the fingerprint");

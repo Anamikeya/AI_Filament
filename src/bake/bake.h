@@ -65,6 +65,9 @@ struct Options {
 	// How much of a say what a probe saw keeps in that fit. Near 0 the surfaces decide alone, and a small thing
 	// facing ways that little near it does gets anything at all; near 1 light leaks through walls.
 	float grid_hold = 0.003f;
+	// Scenes of meshes: a placement no larger than this in any direction, in parts of the spacing, gets a light of its own
+	// (Baked::objects) and is not to be drawn from the grid, which is too coarse for it. 0: none, all is in the grid.
+	float object_size = 0;
 	int sun_steps = 1; // Heights of the sun baked, up to max_sun_steps; 1: only where the room's sun is.
 	int threads = 0; // 0: one less than the machine has.
 };
@@ -115,6 +118,10 @@ struct ProbeGrid {
 struct Baked {
 	Lightmap lightmap;
 	ProbeGrid probes;
+	// Scenes of meshes with Options::object_size: one a placement, `valid` for those with a light of their own, fitted to
+	// the light on their surfaces. For a day their sun layer at each height, as the probes'.
+	std::vector<Probe> objects;
+	std::vector<std::vector<Harmonics>> object_sun_steps;
 	double seconds = 0;
 	std::uint64_t rays = 0;
 	std::size_t fingerprint = 0; // Of the room and the options it was baked from.

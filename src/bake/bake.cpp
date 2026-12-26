@@ -551,6 +551,13 @@ bool set_sun(Baked &baked, vec3 direction)
 			grid.fitted[i].sun[k] = grid.fitted_sun_steps[from][i][k] * (1 - t) + grid.fitted_sun_steps[from + 1][i][k] * t;
 		}
 	}
+	if (baked.object_sun_steps.size() == angles.size()) {
+		for (std::size_t i = 0; i < baked.objects.size(); ++i) {
+			for (std::size_t k = 0; k < 9; ++k) {
+				baked.objects[i].sun[k] = baked.object_sun_steps[from][i][k] * (1 - t) + baked.object_sun_steps[from + 1][i][k] * t;
+			}
+		}
+	}
 	baked.sun_direction = direction;
 	++baked.sun_version;
 	return true;
@@ -589,6 +596,7 @@ std::size_t fingerprint(const Room &room, const Options &options)
 	mix(options.grid_off_surface);
 	mix(options.grid_fit);
 	mix(options.grid_hold);
+	mix(options.object_size);
 	return std::size_t(h);
 }
 

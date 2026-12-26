@@ -90,7 +90,7 @@ struct MeshView::Impl {
 		filament::View *view = nullptr;
 		std::vector<utils::Entity> things;
 		std::map<std::array<float, 3>, filament::MaterialInstance *> colours; // One material instance a colour.
-		std::vector<filament::MaterialInstance *> movers;                     // And one a mover.
+		std::vector<filament::MaterialInstance *> own; // And one for each thing with a light of its own.
 	};
 	Set by_grid, by_one_light;
 
@@ -119,7 +119,7 @@ struct MeshView::Impl {
 			for (auto &colour : s->colours) {
 				destroy(colour.second);
 			}
-			for (filament::MaterialInstance *&m : s->movers) {
+			for (filament::MaterialInstance *&m : s->own) {
 				destroy(m);
 			}
 			destroy(s->view);
@@ -239,15 +239,15 @@ struct MeshView::Impl {
 		m.setParameter("occluderCount", int(count));
 	}
 
-	filament::MaterialInstance *mover_colour(Set &set, const Mover &mover, const std::vector<Mover> &movers)
+	filament::MaterialInstance *own_colour(Set &set, vec3 albedo, const bake::Harmonics &light, const std::vector<Mover> &movers)
 	{
 		auto *m = (&set == &by_grid ? probe_material : ambient_material)->createInstance();
-		set.movers.push_back(m);
-		m->setParameter("baseColor", to_filament(mover.albedo));
+		set.own.push_back(m);
+		m->setParameter("baseColor", to_filament(albedo));
 		if (&set == &by_grid) {
 			fm::float3 sh[9];
 			for (std::size_t k = 0; k < 9; ++k) {
-				sh[k] = to_filament(mover.light[k]);
+				sh[k] = to_filament(light[k]);
 			}
 			m->setParameter("harmonics", sh, 9);
 			set_occluders(*m, movers);
@@ -278,7 +278,7 @@ struct MeshView::Impl {
 		}
 	}
 
-	void start(const bake::Scene &scene, vec3 sun_light, float sky_strength, const std::vector<Mover> &movers, const std::function<std::vector<char>(const char *)> &file)
+	void start(const bake::Scene &scene, const std::vector<bake::Probe> &objects, vec3 sun_light, float sky_strength, const std::vector<Mover> &movers, const std::function<std::vector<char>(const char *)> &file)
 	{
 		const auto material = [&](const char *name) {
 			const std::vector<char> bytes = file(name);
@@ -332,14 +332,21 @@ struct MeshView::Impl {
 				continue;
 			}
 			const bake::Transform &t = p.to_world;
+			const auto index = std::size_t(&p - scene.placements.data());
+			const bool own = index < objects.size() && objects[index].valid;
+			bake::Harmonics light{};
+			for (std::size_t k = 0; own && k < 9; ++k) {
+				light[k] = objects[index].sky[k] * sky_strength + objects[index].sun[k] * sun_light;
+			}
 			place(shapes[std::size_t(p.mesh)],
-				fm::mat4f(fm::float4{to_filament(t.x), 0}, fm::float4{to_filament(t.y), 0}, fm::float4{to_filament(t.z), 0}, fm::float4{to_filament(t.origin), 1}), [&](Set &set) { return colour(set, p.albedo, movers); });
+				fm::mat4f(fm::float4{to_filament(t.x), 0}, fm::float4{to_filament(t.y), 0}, fm::float4{to_filament(t.z), 0}, fm::float4{to_filament(t.origin), 1}), 
+				[&](Set &set) { return own && &set == &by_grid ? own_colour(set, p.albedo, light, movers) : colour(set, p.albedo, movers); });
 		}
 		if (!movers.empty()) {
 			shapes.push_back(shape_of(ball_mesh(24)));
 			const Shape ball = shapes.back();
 			for (const Mover &m : movers) {
-				place(ball, fm::mat4f::translation(to_filament(m.centre)) * fm::mat4f::scaling(m.radius), [&](Set &set) { return mover_colour(set, m, movers); });
+				place(ball, fm::mat4f::translation(to_filament(m.centre)) * fm::mat4f::scaling(m.radius), [&](Set &set) { return own_colour(set, m.albedo, m.light, movers); });
 			}
 		}
 		engine.flushAndWait();
@@ -366,12 +373,12 @@ struct MeshView::Impl {
 	}
 };
 
-MeshView::MeshView(filament::Engine &engine, const bake::Scene &scene, bake::LightGrid grid, vec3 sun, float sky_strength, const std::vector<Mover> &movers,
+MeshView::MeshView(filament::Engine &engine, const bake::Scene &scene, bake::LightGrid grid, const std::vector<bake::Probe> &objects, vec3 sun, float sky_strength, const std::vector<Mover> &movers,
 	const std::function<std::vector<char>(const char *)> &file)
 	: impl_(std::make_unique<Impl>(engine))
 {
 	impl_->grid = std::move(grid);
-	impl_->start(scene, sun, sky_strength, movers, file);
+	impl_->start(scene, objects, sun, sky_strength, movers, file);
 }
 
 MeshView::~MeshView() = default;
@@ -428,6 +435,11 @@ Picture MeshView::take_picture(const Eye &eye, const MeshShot &shot)
 		std::swap_ranges(low, low + std::ptrdiff_t(row), high);
 	}
 	return picture;
+}
+
+std::size_t MeshView::materials() const
+{
+	return impl_->by_grid.colours.size() + impl_->by_grid.own.size();
 }
 
 std::size_t MeshView::grid_bytes() const
