@@ -2,6 +2,7 @@
 // A cooked room drawn by Filament on its own, with nothing from the lab: what the phone's app and its rehearsal on the PC
 // share. Everything here is called from the one thread that made the engine.
 #include "cooked_room.h"
+#include "picture.h"
 
 #include <filament/Engine.h>
 
@@ -30,12 +31,6 @@ struct Shadows {
 	float distance = 30;
 	bool stable = true;
 	bool operator==(const Shadows &) const = default;
-};
-
-// Linear colours, bottom row first, four floats a pixel; alpha is 0 where the sky shows.
-struct Picture {
-	int width = 0, height = 0;
-	std::vector<float> rgba;
 };
 
 class RoomView {

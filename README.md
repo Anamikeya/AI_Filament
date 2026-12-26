@@ -108,6 +108,45 @@ engine: it needs nothing of the lab (its one tie is `src/bake/vec.h`, the vector
 - **Not done:** colour from textures (a placement has one colour), cut-out textures, glass, lamps and glowing surfaces;
   a mesh that is part solid and part sheet counts as a sheet; the lab's own room is still drawn from the box baker.
 
+### A district, drawn
+
+| Path traced | Light grid, 2 m | One ambient light, best level |
+|---|---|---|
+| ![](docs/district-reference.jpg) | ![](docs/district-grid.jpg) | ![](docs/district-one-light.jpg) |
+
+`district_pictures` bakes a piece of a made-up town, draws it with Filament off screen (`src/mesh_view.*`) and holds it
+against a picture path traced on the processor (`src/scene_reference.*`). The sun and its shadows are drawn in real time;
+three balls in the street move, so the bake does not know of them. The one ambient light gets the level, by channel and for
+each view, that comes nearest the path-traced picture, which no game can have. RMS error in display values, 0 to 1
+(RTX 3080, 2026-12-26; 90 m square, 1,810 things, 640 x 360, 144 paths a pixel, so the reference's noise is in all of them):
+
+| | Street | From above |
+|---|---|---|
+| Light grid, 2 m between probes (1.27 MB) | 0.048 | 0.015 |
+| One ambient light, its best level | 0.070 | 0.022 |
+| What moves: light from the probes it sees | 0.033 | |
+| What moves: one ambient light | 0.074 | |
+
+On a smaller district (60 m), closer probes bring the street from 0.047 (2 m, 0.42 MB) to 0.033 (1 m, 3.1 MB); the best
+ambient light stays at 0.061. That light's best level is 0.9 of the sky's in the street and 1.5 from above: one number
+cannot serve both.
+
+**What is still wrong:** small things that stand still. The balls strewn about are smaller than a cell of the grid and get
+blotches, some black, where the picture shows even light. In the 90 m street the bounced light alone is therefore *further*
+off with the grid (0.128) than with the ambient light (0.084); the direct sun covers the worst of it in the full picture.
+`district_pictures` says FAILED for that view, and should until it is mended. Such things could take their light from
+the probes they see, once an object, as what moves does; that is not tried yet.
+
+Two faults this scene showed that the test room had not:
+
+- **The fit left too much open.** Where few surfaces say what the light is, it gave probes any value at all, and round
+  things came out black and blue. Every probe now keeps a little of what it saw (`Options::grid_hold`, 0.003; it was
+  0.00001). The street at 60 m went from 0.085 to 0.047. More would be better there but lets light through thin walls: the
+  test of walls a tenth of the spacing thick is off by 0.025 of the light, 0.067 with 0.01. The test room's picture moved
+  by about 0.0001. The figures under "Results" and "The light grid" were measured with the old value.
+- **What moves must not read the fitted grid.** In the air, facing ways no surface near it does, its values are wrong at
+  any setting. The balls that did were off by 0.24.
+
 ## The light grid
 
 | Light grid, fitted | The same grid holding what its probes see | 
@@ -201,6 +240,7 @@ The phone must have USB or wireless debugging on, be unlocked, and be left alone
 | `src/filament_room.*` | The bridge to Filament: a shared OpenGL context, drawing into the lab's texture |
 | `src/techniques.cpp` | The four techniques, and baking in the background |
 | `src/room.*`, `src/room_layout.*` | The test room: as the lab's objects, and as numbers |
+| `src/mesh_view.*`, `src/scene_reference.*`, `src/district.*`, `src/district_pictures.cpp` | Triangle meshes drawn by Filament off screen, the same view path traced, the made-up district, and the program that compares them |
 | `src/cooked_room.*`, `src/cook_room.cpp` | The room with its baked light as one file, and the program that writes it |
 | `src/room_view.*`, `src/phone_run.*` | The cooked room drawn by Filament alone, and the measuring: shared by the phone's app and `phone_rehearsal` |
 | `phone/`, `tools/measure_phone.ps1` | The phone's app, and the script that runs it and brings back the results |

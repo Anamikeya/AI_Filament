@@ -588,6 +588,7 @@ std::size_t fingerprint(const Room &room, const Options &options)
 	mix(options.probe_shift);
 	mix(options.grid_off_surface);
 	mix(options.grid_fit);
+	mix(options.grid_hold);
 	return std::size_t(h);
 }
 

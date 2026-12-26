@@ -62,6 +62,9 @@ struct Options {
 	// The grid as every pixel reads it (light_grid.h).
 	float grid_off_surface = 0.5f; // From a surface to where its light is looked up, in parts of the spacing.
 	bool grid_fit = true;          // Fit it to the light on the surfaces; off, it is the probes as they are, and leaks.
+	// How much of a say what a probe saw keeps in that fit. Near 0 the surfaces decide alone, and a small thing
+	// facing ways that little near it does gets anything at all; near 1 light leaks through walls.
+	float grid_hold = 0.003f;
 	int sun_steps = 1; // Heights of the sun baked, up to max_sun_steps; 1: only where the room's sun is.
 	int threads = 0; // 0: one less than the machine has.
 };

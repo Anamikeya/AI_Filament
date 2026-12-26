@@ -92,7 +92,7 @@ struct Sample {
 
 class Fit {
 public:
-	Fit(ProbeGrid &grid, int threads, const std::vector<SurfaceLight> &surfaces) : grid_(grid), threads_(threads), filled_(grid.fitted)
+	Fit(ProbeGrid &grid, float part, int threads, const std::vector<SurfaceLight> &surfaces) : grid_(grid), part_(part), threads_(threads), filled_(grid.fitted)
 	{
 		for (int i = 0; i < 8; ++i) {
 			corner_[i] = (i & 1) + grid.nx * ((i >> 1 & 1) + grid.ny * (i >> 2 & 1));
@@ -151,13 +151,12 @@ public:
 				}
 			}
 		});
-		// Every probe is held a little to what it saw, by a part of what the surfaces ask of it, so that what they leave open
-		// stays sensible; one that no surface asks anything of keeps what it saw.
+		// Every probe is held to what it saw, by a part of what the surfaces ask of it (Options::grid_hold), so that what they
+		// leave open stays sensible; one that no surface asks anything of keeps what it saw.
 		std::vector<float> hold(grid_.probes.size());
-		constexpr float part = 1e-5f;
 		for (std::size_t p = 0; p < hold.size(); ++p) {
 			const Harmonics &before = layer == 0 ? filled_[p].sky : filled_[p].sun;
-			hold[p] = part * diagonal[p * coefficients].x + 1e-9f;
+			hold[p] = part_ * diagonal[p * coefficients].x + 1e-9f;
 			for (std::size_t k = 0; k < coefficients; ++k) {
 				start[p * coefficients + k] = before[k];
 				right[p * coefficients + k] += before[k] * hold[p];
@@ -271,6 +270,7 @@ private:
 	}
 
 	ProbeGrid &grid_;
+	float part_; // Options::grid_hold.
 	int threads_;
 	int corner_[8];
 	float floor_ = 1; // Below this, darkness is all the same.
@@ -287,7 +287,7 @@ bool make_pixel_grid(const std::vector<SurfaceLight> &surfaces, const Options &o
 	grid.fitted = grid.probes;
 	fill_invalid(grid, grid.fitted);
 	if (options.grid_fit && std::min({grid.nx, grid.ny, grid.nz}) >= 2) {
-		Fit fit(grid, threads, surfaces);
+		Fit fit(grid, std::max(options.grid_hold, 0.0f), threads, surfaces);
 		if (!sun_only) {
 			fit.solve(0, cancel);
 		}

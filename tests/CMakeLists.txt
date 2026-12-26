@@ -7,7 +7,7 @@ endforeach()
 
 add_executable(mesh_tests mesh_tests.cpp)
 target_link_libraries(mesh_tests PRIVATE aif_bake)
-foreach(case rays turned tree same_light by_hand repeatable)
+foreach(case rays turned tree same_light by_hand repeatable small_things)
 	add_test(NAME mesh.${case} COMMAND mesh_tests ${case})
 endforeach()
 
@@ -44,6 +44,11 @@ add_test(NAME phone_rehearsal COMMAND ${CMAKE_COMMAND} -DCOOK=$<TARGET_FILE:cook
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/phone_rehearsal.cmake WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(phone_rehearsal PROPERTIES RUN_SERIAL ON TIMEOUT 300)
 
+# A district of meshes drawn with its grid, against the path-traced picture: nearer than the best ambient light, movers too.
+add_test(NAME district_pictures COMMAND district_pictures ${CMAKE_BINARY_DIR}/bin/materials ${CMAKE_BINARY_DIR}/tests/district_small
+	--side 60 --size 320x180 --paths 64 --places 64 --probes 256 --max-error 0.055)
+set_tests_properties(district_pictures PROPERTIES RUN_SERIAL ON TIMEOUT 300)
+
 # How long a bake the size of a district takes; run by hand.
-add_executable(mesh_district mesh_district.cpp)
+add_executable(mesh_district mesh_district.cpp ../src/district.cpp)
 target_link_libraries(mesh_district PRIVATE aif_bake)

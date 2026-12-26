@@ -59,9 +59,14 @@ target_link_libraries(phone_rehearsal PRIVATE aif_cooked filament)
 add_dependencies(phone_rehearsal AI_Filament_materials)
 add_executable(show_picture src/show_picture.cpp)
 target_link_libraries(show_picture PRIVATE aif_cooked)
-set_target_properties(cook_room phone_rehearsal show_picture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# A district of triangle meshes, baked, drawn by Filament and held against a path-traced picture of it.
+add_executable(district_pictures src/district_pictures.cpp src/district.h src/district.cpp src/mesh_view.h src/mesh_view.cpp
+	src/scene_reference.h src/scene_reference.cpp src/picture.h)
+target_link_libraries(district_pictures PRIVATE aif_bake filament)
+add_dependencies(district_pictures AI_Filament_materials)
+set_target_properties(cook_room phone_rehearsal show_picture district_pictures PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-foreach(_target aif_bake aif_cooked cook_room phone_rehearsal show_picture AI_Filament)
+foreach(_target aif_bake aif_cooked cook_room phone_rehearsal show_picture district_pictures AI_Filament)
 	if(MSVC)
 		target_compile_options(${_target} PRIVATE /W4 /permissive- /utf-8)
 		target_compile_definitions(${_target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

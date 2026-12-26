@@ -1,6 +1,7 @@
 // The baker on triangles: its rays against the boxes' own, and its light against the lightmap of the same room.
 #include "bake/bake.h"
 #include "bake/light_grid.h"
+#include "bake/paths.h"
 #include "bake/scene.h"
 
 #include <chrono>
@@ -458,6 +459,72 @@ void repeatable_case()
 	check(threw, "a probe grid far too large is refused");
 }
 
+// Small things strewn over flat ground have few places each where the light is known, facing all ways. Their sides must
+// get about the light that falls on them, not whatever the fit left open there.
+void small_things_case()
+{
+	Scene scene;
+	scene.meshes = {cube_mesh()};
+	scene.sun_direction = normalize({0.5f, 0.8f, 0.4f});
+	scene.placements.push_back({0, {{24, 0, 0}, {0, 1, 0}, {0, 0, 24}, {-12, -1, -12}}, {0.4f, 0.4f, 0.4f}});
+	scene.placements.push_back({0, {{5, 0, 2}, {0, 9, 0}, {-2, 0, 5}, {-10, 0, -8}}, {0.7f, 0.3f, 0.6f}});
+	scene.placements.push_back({0, {{5, 0, -1}, {0, 6, 0}, {1, 0, 5}, {4, 0, -4}}, {0.4f, 0.8f, 0.6f}});
+	Dice dice;
+	for (int i = 0; i < 60; ++i) { // Small things strewn about, each turned its own way.
+		const float a = dice.between(0, 2 * pi), s = dice.between(0.3f, 1);
+		scene.placements.push_back({0, {{s * std::cos(a), 0, s * std::sin(a)}, {0, s, 0}, {-s * std::sin(a), 0, s * std::cos(a)}, {dice.between(-11, 11), 0, dice.between(-11, 11)}}, {0.5f, 0.45f, 0.4f}});
+	}
+	Options o = quick();
+	o.probe_spacing = 2;
+	const Tracer world(scene);
+	// The light on their sides and tops, path-traced here: the same places for every bake.
+	struct Known {
+		vec3 at, normal, light;
+	};
+	std::vector<Known> known;
+	const Suns suns{scene.sun_direction};
+	std::uint64_t rays = 0;
+	for (std::size_t i = 3; i < scene.placements.size(); ++i) {
+		const Transform &t = scene.placements[i].to_world;
+		const vec3 middle = t.point({0.5f, 0.5f, 0.5f});
+		for (const vec3 side : {t.x, t.x * -1.0f, t.z, t.z * -1.0f, t.y}) {
+			const vec3 n = normalize(side), at = middle + side * 0.5f + n * surface_offset;
+			Random random(known.size(), 9);
+			vec3 sum;
+			int backs = 0;
+			for (int s = 0; s < 256; ++s) {
+				bool back = false;
+				const Light l = incoming(world, suns, at, cosine_direction(n, (float(s % 16) + random.unit()) / 16, (float(s / 16) + random.unit()) / 16), 8, random, rays, &back);
+				sum += (l.sky + l.sun[0] * 12.0f) * (1.0f / 256);
+				backs += back;
+			}
+			if (backs < 64) { // Not inside another.
+				known.push_back({at, n, sum});
+			}
+		}
+	}
+	const auto off_by = [&](float hold) {
+		o.grid_hold = hold;
+		const Baked b = bake(scene, o);
+		const LightGrid grid = light_grid(b.probes, {12, 12, 12}, 1);
+		double squares = 0, light = 0;
+		for (const Known &k : known) {
+			const vec3 d = k.light - look_up(grid, k.at, k.normal);
+			squares += double(dot(d, d));
+			light += double(dot(k.light, k.light));
+		}
+		return float(std::sqrt(squares / light));
+	};
+	const float held = off_by(Options{}.grid_hold), loose = off_by(1e-5f);
+	std::printf("%zu places on small things, off by %.3f of the light; with the probes hardly held %.3f\n", known.size(), double(held), double(loose));
+	check(known.size() > 200, "most sides are in the open");
+	check(held < 0.2f, "small things get about their own light");
+	check(loose > 1.3f * held, "hardly held they do not, so the test can tell");
+	Options other = o;
+	other.grid_hold = 0.5f;
+	check(fingerprint(scene, o) != fingerprint(scene, other), "the hold is part of the fingerprint");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -465,7 +532,8 @@ int main(int argc, char **argv)
 	const struct {
 		const char *name;
 		void (*run)();
-	} cases[]{{"rays", rays_case}, {"turned", turned_case}, {"tree", tree_case}, {"same_light", same_light_case}, {"by_hand", by_hand_case}, {"repeatable", repeatable_case}};
+	} cases[]{{"rays", rays_case}, {"turned", turned_case}, {"tree", tree_case}, {"same_light", same_light_case}, {"by_hand", by_hand_case}, {"repeatable", repeatable_case},
+		{"small_things", small_things_case}};
 	int ran = 0;
 	for (const auto &c : cases) {
 		if (argc < 2 || std::string(argv[1]) == c.name) {

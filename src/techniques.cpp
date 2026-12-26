@@ -167,6 +167,7 @@ struct Shared {
 		s.value("grid_fit", baker.options.grid_fit);
 		s.value("sun_steps", baker.options.sun_steps);
 		s.value("grid_off_surface", baker.options.grid_off_surface);
+		s.value("grid_hold", baker.options.grid_hold);
 		s.value("smooth", baker.options.smooth);
 		s.value("texels_per_metre", baker.options.texels_per_metre);
 		s.value("samples", baker.options.samples);
@@ -184,6 +185,7 @@ struct Shared {
 		options.shadow_map = std::clamp(options.shadow_map, 256, 2048);
 		options.cascades = std::clamp(options.cascades, 1, 4);
 		baker.options.grid_off_surface = std::clamp(baker.options.grid_off_surface, 0.0f, 0.5f);
+		baker.options.grid_hold = std::clamp(baker.options.grid_hold, 0.0f, 1.0f);
 		options.msaa = options.msaa >= 4 ? 4 : options.msaa >= 2 ? 2 : 1;
 		baker.options.texels_per_metre = std::clamp(baker.options.texels_per_metre, 1.0f, 64.0f);
 		baker.options.samples = std::clamp(baker.options.samples, 1, 65536);
@@ -231,6 +233,7 @@ public:
 				ImGui::SeparatorText("Grid");
 				ImGui::Checkbox("Fit to the light on surfaces", &shared_->baker.options.grid_fit);
 				ImGui::SetItemTooltip("Off, the texture holds what the probes see, and light leaks through walls.");
+				ImGui::SliderFloat("Probes hold their own", &shared_->baker.options.grid_hold, 0, 1, "%.5f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
 				ImGui::SliderFloat("Lookup off the surface", &shared_->baker.options.grid_off_surface, 0, 0.5f, "%.2f cells", ImGuiSliderFlags_AlwaysClamp);
 			}
 			ImGui::SeparatorText("Baking");
@@ -439,6 +442,8 @@ void add_techniques(Lab &lab, int argc, char **argv)
 			set([&bake, n = std::clamp(std::atoi(argv[++i]), 1, 65536)] { bake.samples = n; });
 		} else if (arg == "--off-surface" && more) {
 			set([&bake, x = std::clamp(float(std::atof(argv[++i])), 0.0f, 0.5f)] { bake.grid_off_surface = x; });
+		} else if (arg == "--grid-hold" && more) {
+			set([&bake, x = std::clamp(float(std::atof(argv[++i])), 0.0f, 1.0f)] { bake.grid_hold = x; });
 		} else if (arg == "--no-ball-shadows") {
 			set([&options] { options.ball_shadows = false; });
 		} else if (arg == "--sun-steps" && more) {

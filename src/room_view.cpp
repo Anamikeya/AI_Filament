@@ -604,19 +604,20 @@ Picture RoomView::take_picture(Look look, int width, int height)
 	view.setRenderTarget(target);
 	p.renderer->renderStandaloneView(&view);
 	Picture picture{width, height, std::vector<float>(std::size_t(width) * std::size_t(height) * 4)};
-	bool done = false;
+	auto *done = new bool(false); // On the heap, as a read that comes too late still sets it.
 	using filament::Texture;
 	p.renderer->readPixels(target, 0, 0, std::uint32_t(width), std::uint32_t(height),
 		Texture::PixelBufferDescriptor(picture.rgba.data(), picture.rgba.size() * sizeof(float), Texture::Format::RGBA, Texture::Type::FLOAT,
-			[](void *, std::size_t, void *user) { *static_cast<bool *>(user) = true; }, &done));
-	for (int i = 0; i < 100 && !done; ++i) {
+			[](void *, std::size_t, void *user) { *static_cast<bool *>(user) = true; }, done));
+	for (int i = 0; i < 100 && !*done; ++i) {
 		p.engine.flushAndWait(); // Runs the callback once the pixels are here.
 	}
-	if (!done) {
+	if (!*done) {
 		// The buffer must outlive a read that may still come: let it.
 		new std::vector<float>(std::move(picture.rgba));
 		throw std::runtime_error("the picture could not be read back");
 	}
+	delete done;
 	p.renderer->skipFrame();
 	// Filament hands over the top row first.
 	const std::size_t row = std::size_t(width) * 4;

@@ -1,6 +1,7 @@
 // A picture the phone took, as the lab would show it: show_picture <picture.rgba32f> <width> <height> <room file> <out.png>
 // Puts the room's sky behind it, then the lab's exposure, tone curve and gamma (rimgui_tonemap.frag).
 #include "cooked_room.h"
+#include "picture.h"
 
 #include <rimgui/rt/image.h>
 
@@ -51,10 +52,7 @@ int main(int argc, char **argv)
 				const vec3 colour = (vec3{in[at], in[at + 1], in[at + 2]} + sky * (1 - in[at + 3])) * room.exposure;
 				const float channels[3]{colour.x, colour.y, colour.z};
 				for (std::size_t c = 0; c < 3; ++c) {
-					const float l = std::max(channels[c], 0.0f);
-					const float t = std::clamp((l * (2.51f * l + 0.03f)) / (l * (2.43f * l + 0.59f) + 0.14f), 0.0f, 1.0f);
-					const float s = t <= 0.0031308f ? t * 12.92f : 1.055f * std::pow(t, 1 / 2.4f) - 0.055f;
-					out[at + c] = static_cast<unsigned char>(std::lround(std::clamp(s, 0.0f, 1.0f) * 255));
+					out[at + c] = static_cast<unsigned char>(std::lround(aif::shown(channels[c]) * 255));
 				}
 				out[at + 3] = 255;
 			}
