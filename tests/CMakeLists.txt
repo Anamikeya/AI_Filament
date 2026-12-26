@@ -7,7 +7,7 @@ endforeach()
 
 add_executable(mesh_tests mesh_tests.cpp)
 target_link_libraries(mesh_tests PRIVATE aif_bake)
-foreach(case rays turned tree same_light by_hand repeatable small_things)
+foreach(case rays turned tree same_light by_hand repeatable small_things rounding)
 	add_test(NAME mesh.${case} COMMAND mesh_tests ${case})
 endforeach()
 

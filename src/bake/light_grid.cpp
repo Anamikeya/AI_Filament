@@ -92,7 +92,8 @@ struct Sample {
 
 class Fit {
 public:
-	Fit(ProbeGrid &grid, float part, int threads, const std::vector<SurfaceLight> &surfaces) : grid_(grid), part_(part), threads_(threads), filled_(grid.fitted)
+	Fit(ProbeGrid &grid, float part, float rounding, int threads, const std::vector<SurfaceLight> &surfaces)
+		: grid_(grid), part_(part), rounding_(rounding), threads_(threads), filled_(grid.fitted)
 	{
 		for (int i = 0; i < 8; ++i) {
 			corner_[i] = (i & 1) + grid.nx * ((i >> 1 & 1) + grid.ny * (i >> 2 & 1));
@@ -141,9 +142,11 @@ public:
 	{
 		const std::size_t size = grid_.probes.size() * coefficients;
 		Values start(size), right(size), diagonal(size);
+		std::vector<float> rounded(grid_.probes.size()); // What rounding (Options::grid_rounding) asks of each probe.
 		each_sample([&](const Sample &s) {
 			const auto w = s.corners();
 			for (std::size_t c = 0; c < 8; ++c) {
+				rounded[at(s, c) / coefficients] += rounding_ * rounding_ * s.weight[layer]; // However little the corner counts.
 				for (std::size_t k = 0; k < coefficients; ++k) {
 					const float v = w[c] * s.normal[k];
 					right[at(s, c) + k] += s.light[layer] * (v * s.weight[layer]);
@@ -156,7 +159,7 @@ public:
 		std::vector<float> hold(grid_.probes.size());
 		for (std::size_t p = 0; p < hold.size(); ++p) {
 			const Harmonics &before = layer == 0 ? filled_[p].sky : filled_[p].sun;
-			hold[p] = part_ * diagonal[p * coefficients].x + 1e-9f;
+			hold[p] = part_ * diagonal[p * coefficients].x + rounded[p] + 1e-9f;
 			for (std::size_t k = 0; k < coefficients; ++k) {
 				start[p * coefficients + k] = before[k];
 				right[p * coefficients + k] += before[k] * hold[p];
@@ -271,6 +274,7 @@ private:
 
 	ProbeGrid &grid_;
 	float part_; // Options::grid_hold.
+	float rounding_;
 	int threads_;
 	int corner_[8];
 	float floor_ = 1; // Below this, darkness is all the same.
@@ -287,7 +291,7 @@ bool make_pixel_grid(const std::vector<SurfaceLight> &surfaces, const Options &o
 	grid.fitted = grid.probes;
 	fill_invalid(grid, grid.fitted);
 	if (options.grid_fit && std::min({grid.nx, grid.ny, grid.nz}) >= 2) {
-		Fit fit(grid, std::max(options.grid_hold, 0.0f), threads, surfaces);
+		Fit fit(grid, std::max(options.grid_hold, 0.0f), std::max(options.grid_rounding, 0.0f), threads, surfaces);
 		if (!sun_only) {
 			fit.solve(0, cancel);
 		}

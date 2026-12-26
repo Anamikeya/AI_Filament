@@ -36,7 +36,7 @@ constexpr vec3 sun = district_sun;
 constexpr float sky_strength = 1, exposure = district_exposure;
 
 struct Settings {
-	float side = 90, spacing = 2, hold = bake::Options{}.grid_hold, objects = 1, max_error = 0;
+	float side = 90, spacing = 2, hold = bake::Options{}.grid_hold, rounding = bake::Options{}.grid_rounding, objects = 1, max_error = 0;
 	int width = 640, height = 360, paths = 144, places = 144, probes = 576; // About a minute.
 	int rings = 12;
 };
@@ -145,6 +145,7 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 	options.samples = s.places;
 	options.probe_samples = s.probes;
 	options.grid_hold = s.hold;
+	options.grid_rounding = s.rounding;
 	options.object_size = s.objects;
 	const bake::Baked baked = bake::bake(scene, options);
 	std::printf("%.0f m, %zu placements: %d x %d x %d points, baked in %.1f s\n", double(s.side), scene.placements.size(), baked.probes.nx, baked.probes.ny, baked.probes.nz, baked.seconds);
@@ -292,6 +293,8 @@ int main(int argc, char **argv)
 			s.probes = std::atoi(value);
 		} else if (what == "--hold") {
 			s.hold = float(std::atof(value));
+		} else if (what == "--rounding") {
+			s.rounding = float(std::atof(value));
 		} else if (what == "--objects") {
 			s.objects = float(std::atof(value));
 		} else if (what == "--rings") {

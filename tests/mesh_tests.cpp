@@ -475,6 +475,56 @@ void repeatable_case()
 
 // Small things strewn over flat ground have few places each where the light is known, facing all ways. Their sides must
 // get about the light that falls on them, not whatever the fit left open there.
+// Graphics cards round the places between a grid's points, phones' the most: that must not show. Walls that stand askew
+// clip corners of cells, where the fit is free to put large values that cancel each other out.
+void rounding_case()
+{
+	Scene scene;
+	scene.meshes = {cube_mesh()};
+	scene.sun_direction = normalize({0.5f, 0.8f, 0.4f});
+	scene.placements.push_back({0, {{48, 0, 0}, {0, 1, 0}, {0, 0, 48}, {-24, -1, -24}}, {0.4f, 0.4f, 0.4f}});
+	for (int i = 0; i < 9; ++i) {
+		const float a = 0.2f + 0.31f * float(i), c = 7 * std::cos(a), s = 7 * std::sin(a);
+		Transform t{{c, 0, -s}, {0, 8, 0}, {s, 0, c}, {float(i % 3 - 1) * 16, 0, float(i / 3 - 1) * 16}};
+		t.origin = t.origin - (t.x + t.z) * 0.5f;
+		scene.placements.push_back({0, t, {0.5f, 0.6f, 0.5f}});
+	}
+	Options o = quick();
+	o.probe_spacing = 2;
+	// The largest step that places taken down to the next 256th of a cell make on the walls, in parts of the mean light there.
+	const auto largest_step = [&](float rounding) {
+		o.grid_rounding = rounding;
+		const Baked b = bake(scene, o);
+		const LightGrid grid = light_grid(b.probes, {12, 12, 12}, 1);
+		const auto down = [&](float v, float from) { return std::floor((v - from) / grid.spacing * 256) / 256 * grid.spacing + from; };
+		float most = 0;
+		double light = 0;
+		int places = 0;
+		for (std::size_t i = 1; i < scene.placements.size(); ++i) {
+			const Transform &t = scene.placements[i].to_world;
+			const vec3 middle = t.point({0.5f, 0.5f, 0.5f});
+			for (const auto &[out, along] : {std::pair{t.x, t.z}, std::pair{t.x * -1.0f, t.z}, std::pair{t.z, t.x}, std::pair{t.z * -1.0f, t.x}}) {
+				const vec3 n = normalize(out);
+				for (int y = 0; y < 60; ++y) {
+					for (int x = 0; x < 600; ++x) {
+						const vec3 p = middle + out * 0.5f + along * ((float(x) + 0.5f) / 600 - 0.5f) + t.y * ((float(y) + 0.5f) / 60 - 0.5f) + n * grid.off_surface;
+						const vec3 q{down(p.x, grid.origin.x), down(p.y, grid.origin.y), down(p.z, grid.origin.z)};
+						const float exact = look_up(grid, p - n * grid.off_surface, n).y;
+						most = std::max(most, std::fabs(look_up(grid, q - n * grid.off_surface, n).y - exact));
+						light += double(exact);
+						++places;
+					}
+				}
+			}
+		}
+		return most / float(light / places);
+	};
+	const float now = largest_step(Options{}.grid_rounding), exact = largest_step(0);
+	std::printf("rounding moves the light on walls by at most %.3f of its mean; with a fit that trusts exact sums %.3f\n", double(now), double(exact));
+	check(now < 0.05f, "rounding does not show");
+	check(exact > 3 * now, "it does when the fit does not count it, so the test can tell");
+}
+
 void small_things_case()
 {
 	Scene scene;
@@ -518,8 +568,9 @@ void small_things_case()
 			}
 		}
 	}
-	const auto off_by = [&](float hold) {
+	const auto off_by = [&](float hold, float rounding) {
 		o.grid_hold = hold;
+		o.grid_rounding = rounding;
 		const Baked b = bake(scene, o);
 		const LightGrid grid = light_grid(b.probes, {12, 12, 12}, 1);
 		double squares = 0, light = 0;
@@ -530,13 +581,14 @@ void small_things_case()
 		}
 		return float(std::sqrt(squares / light));
 	};
-	const float held = off_by(Options{}.grid_hold), loose = off_by(1e-5f);
+	const float held = off_by(Options{}.grid_hold, Options{}.grid_rounding), loose = off_by(1e-5f, 0); // Either holds them.
 	std::printf("%zu places on small things, off by %.3f of the light; with the probes hardly held %.3f\n", known.size(), double(held), double(loose));
 	check(known.size() > 200, "most sides are in the open");
 	check(held < 0.2f, "small things get about their own light");
 	check(loose > 1.3f * held, "hardly held they do not, so the test can tell");
 	// Each with a light of its own.
 	o.grid_hold = Options{}.grid_hold;
+	o.grid_rounding = Options{}.grid_rounding;
 	o.object_size = 1;
 	const Baked b = bake(scene, o);
 	check(b.objects.size() == scene.placements.size() && !b.objects[0].valid && !b.objects[1].valid && !b.objects[2].valid, "the ground and the buildings are lit from the grid");
@@ -588,7 +640,7 @@ int main(int argc, char **argv)
 		const char *name;
 		void (*run)();
 	} cases[]{{"rays", rays_case}, {"turned", turned_case}, {"tree", tree_case}, {"same_light", same_light_case}, {"by_hand", by_hand_case}, {"repeatable", repeatable_case},
-		{"small_things", small_things_case}};
+		{"small_things", small_things_case}, {"rounding", rounding_case}};
 	int ran = 0;
 	for (const auto &c : cases) {
 		if (argc < 2 || std::string(argv[1]) == c.name) {

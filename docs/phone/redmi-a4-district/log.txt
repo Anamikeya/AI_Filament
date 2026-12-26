@@ -1,49 +1,49 @@
 DISTRICT 90 m, 1810 things, 1800 with a light of their own, 144120 triangles
-START 1640 x 720, 8 rounds, ready in 175 ms
-CHECK street one_ambient_light: twice the frames take 1.98 times as long (2 is right)
-CHECK above one_ambient_light: twice the frames take 2.02 times as long (2 is right)
-CHECK street all_from_grid: twice the frames take 1.98 times as long (2 is right)
-CHECK above all_from_grid: twice the frames take 2.03 times as long (2 is right)
-CHECK street own_light_table: twice the frames take 1.99 times as long (2 is right)
-CHECK above own_light_table: twice the frames take 2.01 times as long (2 is right)
-CHECK street own_light_table_not_instanced: twice the frames take 2.00 times as long (2 is right)
+START 1640 x 720, 8 rounds, ready in 118 ms
+CHECK street one_ambient_light: twice the frames take 2.02 times as long (2 is right)
+CHECK above one_ambient_light: twice the frames take 2.00 times as long (2 is right)
+CHECK street all_from_grid: twice the frames take 1.97 times as long (2 is right)
+CHECK above all_from_grid: twice the frames take 2.00 times as long (2 is right)
+CHECK street own_light_table: twice the frames take 2.03 times as long (2 is right)
+CHECK above own_light_table: twice the frames take 2.02 times as long (2 is right)
+CHECK street own_light_table_not_instanced: twice the frames take 1.99 times as long (2 is right)
 CHECK above own_light_table_not_instanced: twice the frames take 2.05 times as long (2 is right)
-CHECK street own_light_instances: twice the frames take 2.03 times as long (2 is right)
+CHECK street own_light_instances: twice the frames take 1.97 times as long (2 is right)
 CHECK above own_light_instances: twice the frames take 2.12 times as long (2 is right)
 PICTURE street: the table against a material instance a thing: at most 0.0008 apart, 0 of 3686400 values by more than 1/255
 PICTURE above: the table against a material instance a thing: at most 0.0006 apart, 0 of 3686400 values by more than 1/255
-RESULT street 984x432 shadows one_ambient_light: 6.63 ms a frame (middle half 6.56 to 6.63), against all from the grid -1.32 (-1.67 to -1.30); processor: calling thread 1.78, all threads 5.99
-RESULT street 984x432 no_shadows one_ambient_light: 4.29 ms a frame (middle half 3.94 to 4.36), against all from the grid -0.94 (-1.24 to -0.85); processor: calling thread 1.12, all threads 3.99
-RESULT street 32x18 shadows one_ambient_light: 4.22 ms a frame (middle half 4.21 to 4.26), against all from the grid -0.04 (-0.05 to +0.02); processor: calling thread 1.45, all threads 4.89
-RESULT above 984x432 shadows one_ambient_light: 3.86 ms a frame (middle half 3.62 to 3.86), against all from the grid -0.75 (-1.07 to -0.70); processor: calling thread 1.27, all threads 4.86
-RESULT above 984x432 no_shadows one_ambient_light: 3.91 ms a frame (middle half 3.84 to 3.94), against all from the grid -0.67 (-0.75 to -0.30); processor: calling thread 1.34, all threads 5.33
-RESULT above 32x18 shadows one_ambient_light: 3.89 ms a frame (middle half 3.86 to 3.89), against all from the grid -0.03 (-0.06 to -0.01); processor: calling thread 1.32, all threads 4.99
-RESULT street 984x432 shadows all_from_grid: 8.02 ms a frame (middle half 7.92 to 8.05), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 2.06, all threads 6.24
-RESULT street 984x432 no_shadows all_from_grid: 5.36 ms a frame (middle half 5.10 to 5.43), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.13, all threads 4.14
-RESULT street 32x18 shadows all_from_grid: 4.25 ms a frame (middle half 4.20 to 4.28), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.60, all threads 5.61
-RESULT above 984x432 shadows all_from_grid: 4.65 ms a frame (middle half 4.61 to 4.66), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.33, all threads 5.11
-RESULT above 984x432 no_shadows all_from_grid: 4.55 ms a frame (middle half 4.49 to 4.58), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.33, all threads 5.35
-RESULT above 32x18 shadows all_from_grid: 3.91 ms a frame (middle half 3.89 to 3.98), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.23, all threads 4.55
-RESULT street 984x432 shadows own_light_table: 8.41 ms a frame (middle half 7.94 to 8.57), against all from the grid +0.51 (+0.04 to +0.54); processor: calling thread 1.74, all threads 5.74
-RESULT street 984x432 no_shadows own_light_table: 5.75 ms a frame (middle half 5.69 to 5.78), against all from the grid +0.58 (+0.20 to +0.71); processor: calling thread 1.12, all threads 4.42
-RESULT street 32x18 shadows own_light_table: 5.10 ms a frame (middle half 5.08 to 5.14), against all from the grid +0.86 (+0.84 to +0.99); processor: calling thread 1.60, all threads 5.49
-RESULT above 984x432 shadows own_light_table: 4.89 ms a frame (middle half 4.86 to 4.90), against all from the grid +0.25 (+0.22 to +0.27); processor: calling thread 1.44, all threads 5.08
-RESULT above 984x432 no_shadows own_light_table: 4.88 ms a frame (middle half 4.51 to 4.90), against all from the grid +0.35 (-0.11 to +0.49); processor: calling thread 1.36, all threads 4.97
-RESULT above 32x18 shadows own_light_table: 5.48 ms a frame (middle half 5.47 to 5.53), against all from the grid +1.56 (+1.48 to +1.63); processor: calling thread 1.41, all threads 5.11
-RESULT street 984x432 shadows own_light_instances: 8.75 ms a frame (middle half 8.46 to 9.17), against all from the grid +1.10 (+0.66 to +1.30); processor: calling thread 2.02, all threads 8.00
-RESULT street 984x432 no_shadows own_light_instances: 5.74 ms a frame (middle half 5.60 to 5.87), against all from the grid +0.52 (+0.39 to +0.77); processor: calling thread 1.37, all threads 5.76
-RESULT street 32x18 shadows own_light_instances: 6.31 ms a frame (middle half 6.22 to 6.32), against all from the grid +2.02 (+1.89 to +2.06); processor: calling thread 1.78, all threads 7.15
-RESULT above 984x432 shadows own_light_instances: 5.62 ms a frame (middle half 5.51 to 5.62), against all from the grid +1.01 (+0.88 to +1.19); processor: calling thread 1.69, all threads 7.10
-RESULT above 984x432 no_shadows own_light_instances: 5.56 ms a frame (middle half 5.32 to 5.58), against all from the grid +0.92 (+0.74 to +1.32); processor: calling thread 1.94, all threads 7.31
-RESULT above 32x18 shadows own_light_instances: 6.67 ms a frame (middle half 6.53 to 6.73), against all from the grid +2.68 (+2.59 to +2.68); processor: calling thread 1.71, all threads 7.11
-RESULT street 984x432 shadows own_light_table_not_instanced: 9.40 ms a frame (middle half 8.75 to 9.58), against all from the grid +1.34 (+1.21 to +1.52); processor: calling thread 1.44, all threads 6.49
-RESULT street 984x432 no_shadows own_light_table_not_instanced: 6.33 ms a frame (middle half 6.17 to 6.34), against all from the grid +1.00 (+0.87 to +1.02); processor: calling thread 0.87, all threads 4.63
-RESULT street 32x18 shadows own_light_table_not_instanced: 6.12 ms a frame (middle half 6.02 to 6.17), against all from the grid +1.81 (+1.74 to +1.81); processor: calling thread 1.21, all threads 6.04
-RESULT above 984x432 shadows own_light_table_not_instanced: 5.77 ms a frame (middle half 5.69 to 5.92), against all from the grid +1.18 (+1.08 to +1.30); processor: calling thread 0.93, all threads 5.43
-RESULT above 984x432 no_shadows own_light_table_not_instanced: 5.86 ms a frame (middle half 5.80 to 5.88), against all from the grid +1.31 (+1.24 to +1.31); processor: calling thread 0.93, all threads 5.25
-RESULT above 32x18 shadows own_light_table_not_instanced: 6.40 ms a frame (middle half 6.23 to 6.43), against all from the grid +2.51 (+2.31 to +2.52); processor: calling thread 0.94, all threads 5.36
-SCREEN one_ambient_light: 59.9 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.77 ms, 95 in 100 under 19.66 ms
-SCREEN all_from_grid: 59.9 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.76 ms, 95 in 100 under 19.03 ms
-SCREEN own_light_table: 59.8 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.82 ms, 95 in 100 under 20.25 ms
-SCREEN own_light_instances: 59.8 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.62 ms, 95 in 100 under 19.29 ms
+RESULT street 984x432 shadows one_ambient_light: 6.72 ms a frame (middle half 6.58 to 6.77), against all from the grid -1.06 (-1.54 to -1.04); processor: calling thread 1.77, all threads 5.98
+RESULT street 984x432 no_shadows one_ambient_light: 4.29 ms a frame (middle half 3.98 to 4.30), against all from the grid -0.88 (-1.19 to -0.81); processor: calling thread 1.21, all threads 4.37
+RESULT street 32x18 shadows one_ambient_light: 4.20 ms a frame (middle half 4.17 to 4.21), against all from the grid -0.02 (-0.05 to +0.04); processor: calling thread 1.63, all threads 5.30
+RESULT above 984x432 shadows one_ambient_light: 3.80 ms a frame (middle half 3.66 to 3.87), against all from the grid -0.82 (-0.85 to -0.78); processor: calling thread 1.21, all threads 4.77
+RESULT above 984x432 no_shadows one_ambient_light: 3.88 ms a frame (middle half 3.87 to 3.91), against all from the grid -0.67 (-0.72 to -0.42); processor: calling thread 1.31, all threads 4.89
+RESULT above 32x18 shadows one_ambient_light: 3.93 ms a frame (middle half 3.83 to 3.94), against all from the grid +0.01 (-0.04 to +0.06); processor: calling thread 1.41, all threads 5.00
+RESULT street 984x432 shadows all_from_grid: 8.01 ms a frame (middle half 7.91 to 8.10), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.62, all threads 5.37
+RESULT street 984x432 no_shadows all_from_grid: 5.17 ms a frame (middle half 5.12 to 5.43), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.14, all threads 4.10
+RESULT street 32x18 shadows all_from_grid: 4.24 ms a frame (middle half 4.22 to 4.29), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.46, all threads 5.27
+RESULT above 984x432 shadows all_from_grid: 4.63 ms a frame (middle half 4.56 to 4.65), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.23, all threads 4.89
+RESULT above 984x432 no_shadows all_from_grid: 4.56 ms a frame (middle half 4.39 to 4.63), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.32, all threads 4.84
+RESULT above 32x18 shadows all_from_grid: 3.87 ms a frame (middle half 3.87 to 3.91), against all from the grid +0.00 (+0.00 to +0.00); processor: calling thread 1.31, all threads 4.43
+RESULT street 984x432 shadows own_light_table: 8.53 ms a frame (middle half 8.10 to 8.56), against all from the grid +0.54 (+0.10 to +0.55); processor: calling thread 1.91, all threads 6.03
+RESULT street 984x432 no_shadows own_light_table: 5.77 ms a frame (middle half 5.73 to 5.77), against all from the grid +0.62 (+0.18 to +0.66); processor: calling thread 1.30, all threads 4.66
+RESULT street 32x18 shadows own_light_table: 5.20 ms a frame (middle half 5.11 to 5.26), against all from the grid +0.88 (+0.84 to +1.05); processor: calling thread 1.81, all threads 5.72
+RESULT above 984x432 shadows own_light_table: 4.89 ms a frame (middle half 4.86 to 4.94), against all from the grid +0.31 (+0.24 to +0.50); processor: calling thread 1.45, all threads 5.12
+RESULT above 984x432 no_shadows own_light_table: 4.86 ms a frame (middle half 4.76 to 4.88), against all from the grid +0.32 (+0.23 to +0.47); processor: calling thread 1.21, all threads 4.72
+RESULT above 32x18 shadows own_light_table: 5.47 ms a frame (middle half 5.45 to 5.48), against all from the grid +1.60 (+1.58 to +1.63); processor: calling thread 1.38, all threads 5.05
+RESULT street 984x432 shadows own_light_instances: 8.73 ms a frame (middle half 8.65 to 8.96), against all from the grid +0.85 (+0.70 to +0.95); processor: calling thread 2.08, all threads 7.36
+RESULT street 984x432 no_shadows own_light_instances: 5.77 ms a frame (middle half 5.61 to 5.89), against all from the grid +0.64 (+0.41 to +0.69); processor: calling thread 1.48, all threads 5.58
+RESULT street 32x18 shadows own_light_instances: 6.18 ms a frame (middle half 6.15 to 6.26), against all from the grid +2.02 (+1.78 to +2.02); processor: calling thread 1.73, all threads 6.82
+RESULT above 984x432 shadows own_light_instances: 5.66 ms a frame (middle half 5.46 to 5.67), against all from the grid +1.09 (+1.02 to +1.11); processor: calling thread 1.64, all threads 7.10
+RESULT above 984x432 no_shadows own_light_instances: 5.57 ms a frame (middle half 5.31 to 5.71), against all from the grid +1.01 (+0.79 to +1.41); processor: calling thread 1.54, all threads 6.93
+RESULT above 32x18 shadows own_light_instances: 6.68 ms a frame (middle half 6.60 to 6.85), against all from the grid +2.76 (+2.59 to +3.00); processor: calling thread 1.81, all threads 7.07
+RESULT street 984x432 shadows own_light_table_not_instanced: 9.41 ms a frame (middle half 9.28 to 9.55), against all from the grid +1.45 (+1.16 to +1.68); processor: calling thread 1.24, all threads 6.61
+RESULT street 984x432 no_shadows own_light_table_not_instanced: 6.26 ms a frame (middle half 6.14 to 6.28), against all from the grid +0.93 (+0.82 to +1.03); processor: calling thread 0.95, all threads 4.65
+RESULT street 32x18 shadows own_light_table_not_instanced: 6.23 ms a frame (middle half 6.10 to 6.24), against all from the grid +1.95 (+1.88 to +1.97); processor: calling thread 1.08, all threads 5.77
+RESULT above 984x432 shadows own_light_table_not_instanced: 5.74 ms a frame (middle half 5.66 to 5.78), against all from the grid +1.16 (+1.04 to +1.25); processor: calling thread 0.92, all threads 5.17
+RESULT above 984x432 no_shadows own_light_table_not_instanced: 5.80 ms a frame (middle half 5.75 to 5.87), against all from the grid +1.34 (+1.17 to +1.42); processor: calling thread 0.94, all threads 5.45
+RESULT above 32x18 shadows own_light_table_not_instanced: 6.53 ms a frame (middle half 6.37 to 6.76), against all from the grid +2.55 (+2.47 to +2.72); processor: calling thread 1.19, all threads 5.46
+SCREEN one_ambient_light: 59.9 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.98 ms, 95 in 100 under 19.00 ms
+SCREEN all_from_grid: 59.9 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.82 ms, 95 in 100 under 19.12 ms
+SCREEN own_light_table: 59.9 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.78 ms, 95 in 100 under 18.88 ms
+SCREEN own_light_instances: 59.8 frames a second at 60% size with FXAA, never more than the display's own rate; frame times: middle 16.68 ms, 95 in 100 under 19.22 ms
 DONE

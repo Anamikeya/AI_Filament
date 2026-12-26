@@ -65,6 +65,10 @@ struct Options {
 	// How much of a say what a probe saw keeps in that fit. Near 0 the surfaces decide alone, and a small thing
 	// facing ways that little near it does gets anything at all; near 1 light leaks through walls.
 	float grid_hold = 0.003f;
+	// A graphics card rounds how much each of the eight probes round a place counts, to about this part of one. The fit counts
+	// what that does to a surface's light: where a wall only clips the corner of a cell, a far probe could otherwise take a
+	// value of hundreds, which exact sums cancel out and a phone's do not. 0: the fit trusts exact sums.
+	float grid_rounding = 1.0f / 256;
 	// Scenes of meshes: a placement no larger than this in any direction, in parts of the spacing, gets a light of its own
 	// (Baked::objects) and is not to be drawn from the grid, which is too coarse for it. 0: none, all is in the grid.
 	float object_size = 0;
