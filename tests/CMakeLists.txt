@@ -49,6 +49,11 @@ add_test(NAME district_pictures COMMAND district_pictures ${CMAKE_BINARY_DIR}/bi
 	--side 60 --size 320x180 --paths 64 --places 64 --probes 256 --max-error 0.045)
 set_tests_properties(district_pictures PROPERTIES RUN_SERIAL ON TIMEOUT 300)
 
+# That the frames of the district can be timed, each way of lighting it; not how long they take. By hand, with the defaults,
+# for the times.
+add_test(NAME district_cost COMMAND district_cost ${CMAKE_BINARY_DIR}/bin/materials --side 60 --size 640x360 --frames 30 --rounds 1)
+set_tests_properties(district_cost PROPERTIES RUN_SERIAL ON TIMEOUT 120)
+
 # How long a bake the size of a district takes; run by hand.
 add_executable(mesh_district mesh_district.cpp ../src/district.cpp)
 target_link_libraries(mesh_district PRIVATE aif_bake)

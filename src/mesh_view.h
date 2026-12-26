@@ -7,6 +7,7 @@
 #include "scene_reference.h"
 
 #include <filament/Engine.h>
+#include <filament/SwapChain.h>
 
 #include <functional>
 #include <memory>
@@ -37,6 +38,15 @@ struct MeshShot {
 	int width = 960, height = 540;
 };
 
+// What a frame costs, in milliseconds: the median of its frames, but for the graphics card. The three run beside each other in a game, so the slowest
+// sets the frame rate.
+struct FrameCost {
+	double app = 0;     // On the thread that calls Filament: what is seen, sorted.
+	double backend = 0; // On Filament's own thread, which talks to the graphics driver.
+	double gpu = 0;     // On the graphics card, by its own clock: the frame a tenth of them are faster than.
+	int frames = 0;     // How many of each kind were timed, the fewer of the two.
+};
+
 class MeshView {
 public:
 	// `file`: the bytes of a material by name ("grid.filamat"). `sun`: its irradiance facing it. Surfaces are drawn flat, as
@@ -48,6 +58,10 @@ public:
 	MeshView &operator=(const MeshView &) = delete;
 
 	Picture take_picture(const Eye &, const MeshShot &);
+	// Draws `frames` frames, after some that do not count: first each finished before the next, for the threads' times; then
+	// several under way at once, for the graphics card's: it slows its clock when it is let wait. Its time is only its own
+	// where that is the longest of the three: make the picture large enough.
+	FrameCost time_frames(filament::SwapChain *, const Eye &, const MeshShot &, int frames);
 	std::size_t grid_bytes() const;
 	std::size_t materials() const; // Material instances the grid's picture is drawn with.
 

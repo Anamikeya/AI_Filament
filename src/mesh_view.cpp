@@ -371,6 +371,37 @@ struct MeshView::Impl {
 		width = w;
 		height = h;
 	}
+
+	// All a shot needs but the drawing. The sun is in the scene after it, if the shot has one: `remove` it.
+	Set &set_up(const Eye &eye, const MeshShot &shot)
+	{
+		Set &set = shot.light == MeshLight::Grid ? by_grid : by_one_light;
+		size_target(shot.width, shot.height);
+		by_one_light.scene->setIndirectLight(nullptr);
+		destroy(ambient);
+		if (shot.light == MeshLight::OneLight) {
+			fm::float3 sh[9];
+			for (std::size_t i = 0; i < 9; ++i) {
+				sh[i] = open_sky[i] * to_filament(shot.ambient);
+			}
+			ambient = filament::IndirectLight::Builder().irradiance(3, sh).intensity(1).build(engine);
+			set.scene->setIndirectLight(ambient);
+		}
+		auto &lights = engine.getLightManager();
+		filament::LightManager::ShadowOptions shadows;
+		shadows.mapSize = 2048;
+		shadows.shadowCascades = 4;
+		shadows.shadowFar = shot.shadow_distance;
+		lights.setShadowOptions(lights.getInstance(sun), shadows);
+		if (shot.sun) {
+			set.scene->addEntity(sun);
+		}
+		camera->lookAt(fm::double3(to_filament(eye.from)), fm::double3(to_filament(eye.to)), {0, 1, 0});
+		camera->setProjection(double(eye.vertical_fov_degrees), double(shot.width) / double(shot.height), 0.1, 4000.0);
+		set.view->setViewport({0, 0, std::uint32_t(shot.width), std::uint32_t(shot.height)});
+		set.view->setRenderTarget(target);
+		return set;
+	}
 };
 
 MeshView::MeshView(filament::Engine &engine, const bake::Scene &scene, bake::LightGrid grid, const std::vector<bake::Probe> &objects, vec3 sun, float sky_strength, const std::vector<Mover> &movers,
@@ -386,31 +417,7 @@ MeshView::~MeshView() = default;
 Picture MeshView::take_picture(const Eye &eye, const MeshShot &shot)
 {
 	Impl &p = *impl_;
-	Impl::Set &set = shot.light == MeshLight::Grid ? p.by_grid : p.by_one_light;
-	p.size_target(shot.width, shot.height);
-	p.by_one_light.scene->setIndirectLight(nullptr);
-	p.destroy(p.ambient);
-	if (shot.light == MeshLight::OneLight) {
-		fm::float3 sh[9];
-		for (std::size_t i = 0; i < 9; ++i) {
-			sh[i] = p.open_sky[i] * to_filament(shot.ambient);
-		}
-		p.ambient = filament::IndirectLight::Builder().irradiance(3, sh).intensity(1).build(p.engine);
-		set.scene->setIndirectLight(p.ambient);
-	}
-	auto &lights = p.engine.getLightManager();
-	filament::LightManager::ShadowOptions shadows;
-	shadows.mapSize = 2048;
-	shadows.shadowCascades = 4;
-	shadows.shadowFar = shot.shadow_distance;
-	lights.setShadowOptions(lights.getInstance(p.sun), shadows);
-	if (shot.sun) {
-		set.scene->addEntity(p.sun);
-	}
-	p.camera->lookAt(fm::double3(to_filament(eye.from)), fm::double3(to_filament(eye.to)), {0, 1, 0});
-	p.camera->setProjection(double(eye.vertical_fov_degrees), double(shot.width) / double(shot.height), 0.1, 4000.0);
-	set.view->setViewport({0, 0, std::uint32_t(shot.width), std::uint32_t(shot.height)});
-	set.view->setRenderTarget(p.target);
+	Impl::Set &set = p.set_up(eye, shot);
 	p.renderer->renderStandaloneView(set.view);
 
 	Picture picture{shot.width, shot.height, std::vector<float>(std::size_t(shot.width) * std::size_t(shot.height) * 4)};
@@ -435,6 +442,53 @@ Picture MeshView::take_picture(const Eye &eye, const MeshShot &shot)
 		std::swap_ranges(low, low + std::ptrdiff_t(row), high);
 	}
 	return picture;
+}
+
+FrameCost MeshView::time_frames(filament::SwapChain *to, const Eye &eye, const MeshShot &shot, int frames)
+{
+	Impl &p = *impl_;
+	Impl::Set &set = p.set_up(eye, shot);
+	constexpr int warming = 20;
+	std::map<std::uint32_t, std::array<double, 3>> times[2]; // By the frame's number: a frame is told of more than once.
+	for (const int under_way : {1, 3}) {
+		auto &those = times[under_way > 1];
+		std::uint32_t first = 0;
+		for (int i = 0; i < warming + frames; ++i) {
+			if (p.renderer->beginFrame(to)) {
+				p.renderer->render(set.view);
+				p.renderer->endFrame();
+			}
+			if ((i + 1) % under_way == 0 || i + 1 == warming + frames) {
+				p.engine.flushAndWait();
+			}
+			for (const auto &f : p.renderer->getFrameInfoHistory(p.renderer->getMaxFrameHistorySize())) {
+				if (i < warming) {
+					first = std::max(first, f.frameId + 1);
+				} else if (f.frameId >= first && f.gpuFrameDuration > 0 && f.endFrame > f.beginFrame && f.backendEndFrame > f.backendBeginFrame) {
+					those[f.frameId] = {double(f.endFrame - f.beginFrame) / 1e6, double(f.backendEndFrame - f.backendBeginFrame) / 1e6, double(f.gpuFrameDuration) / 1e6};
+				}
+			}
+		}
+	}
+	set.scene->remove(p.sun);
+	FrameCost cost;
+	cost.frames = int(std::min(times[0].size(), times[1].size()));
+	if (cost.frames == 0) {
+		return cost;
+	}
+	const auto rank = [](const auto &those, std::size_t which, std::size_t of_ten) {
+		std::vector<double> v;
+		for (const auto &t : those) {
+			v.push_back(t.second[which]);
+		}
+		const std::size_t at = v.size() * of_ten / 10;
+		std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(at), v.end());
+		return v[at];
+	};
+	// The graphics card's clock runs on while it waits for the driver, as in the first frame after a pause: the frames that
+	// took least are those in which it did not.
+	cost.app = rank(times[0], 0, 5), cost.backend = rank(times[0], 1, 5), cost.gpu = rank(times[1], 2, 1);
+	return cost;
 }
 
 std::size_t MeshView::materials() const

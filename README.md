@@ -138,8 +138,27 @@ at 64 places over each such thing and kept as nine colours (108 bytes) by the wa
 drawn as what moves is, with no texture read, and the grid is fitted without it. The bounced light alone in the 90 m street
 went from 0.128 to 0.038 (the best ambient light: 0.084), and the bake takes no longer to speak of (33 s, was 31).
 
-- **What it costs:** a material instance a thing, 1,813 for this district where 13 did. What that costs to draw is not
-  measured, on a PC or a phone; drawing many copies of a mesh in one call would need the nine colours in a buffer instead.
+- **What it costs to draw:** no more on the graphics card for the 90 m district, but more on the processor: a material
+  instance a thing, 1,810 where 11 did. That keeps Filament from drawing many things in one call (its automatic
+  instancing). `district_cost` times it (RTX 3080, OpenGL, 7680 x 4320 with 4 samples, so that the card has enough to do; ms
+  a frame, street / from above, medians of 5 rounds; the driver thread's times without instancing swing by up to 0.5):
+
+  | 90 m, 1,810 things | Calling thread | Driver thread | Graphics card |
+  |---|---|---|---|
+  | All from the grid | 0.90 / 0.86 | 2.34 / 2.52 | 3.22 / 2.82 |
+  | All from the grid, instanced | 0.92 / 0.88 | 0.89 / 0.61 | 3.33 / 2.95 |
+  | Small things by their own light | 1.45 / 1.53 | 1.89 / 1.91 | 3.20 / 2.82 |
+  | The same, instancing on | 1.48 / 1.54 | 1.90 / 1.92 | 3.19 / 2.83 |
+
+  | 300 m, 20,000 things, 3840 x 2160, 3 rounds | Calling thread | Driver thread |
+  |---|---|---|
+  | All from the grid | 9.2 / 6.3 | 22.7 / 18.6 |
+  | All from the grid, instanced | 10.9 / 7.7 | 6.1 / 5.1 |
+  | Small things by their own light | 19.8 / 16.0 | 20.2 / 15.3 |
+
+  At 300 m the card's own time cannot be told from its waiting for the processor. That is too much for a level of that size
+  even on a PC. Filament's batching of parameters (`--batching 1`) makes no difference to speak of. So the nine colours should go into one
+  buffer or texture that the instances of a mesh read by their number; not done. Nothing of this is measured on a phone.
 - **What is still wrong:** the ground between things that stand close gets soft dark smudges where the picture has none.
   A light by direction only does not change along a thing: one half in a doorway's light is lit evenly.
   One that stands half under ground made of an open sheet (not a solid) is lit too dark, as its places below count too.
@@ -247,7 +266,7 @@ The phone must have USB or wireless debugging on, be unlocked, and be left alone
 | `src/filament_room.*` | The bridge to Filament: a shared OpenGL context, drawing into the lab's texture |
 | `src/techniques.cpp` | The four techniques, and baking in the background |
 | `src/room.*`, `src/room_layout.*` | The test room: as the lab's objects, and as numbers |
-| `src/mesh_view.*`, `src/scene_reference.*`, `src/district.*`, `src/district_pictures.cpp` | Triangle meshes drawn by Filament off screen, the same view path traced, the made-up district, and the program that compares them |
+| `src/mesh_view.*`, `src/scene_reference.*`, `src/district.*`, `src/district_pictures.cpp`, `src/district_cost.cpp` | Triangle meshes drawn by Filament off screen, the same view path traced, the made-up district, the program that compares them, and the one that times their frames |
 | `src/cooked_room.*`, `src/cook_room.cpp` | The room with its baked light as one file, and the program that writes it |
 | `src/room_view.*`, `src/phone_run.*` | The cooked room drawn by Filament alone, and the measuring: shared by the phone's app and `phone_rehearsal` |
 | `phone/`, `tools/measure_phone.ps1` | The phone's app, and the script that runs it and brings back the results |
