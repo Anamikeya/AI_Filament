@@ -48,7 +48,7 @@ int run(const std::filesystem::path &materials, const Settings &s)
 	options.probe_samples = 16;
 	options.object_size = 1;
 	const bake::Baked baked = bake::bake(scene, options);
-	const vec3 sun{12, 11.52f, 10.8f};
+	const vec3 sun = district_sun;
 
 	// An engine for each of the three, as an engine looks through all of its material instances every frame. Their buffers are
 	// large enough for a frame's commands: in smaller ones the threads wait for each other, and that would be in the times.
@@ -87,13 +87,8 @@ int run(const std::filesystem::path &materials, const Settings &s)
 	std::printf("%.0f m, %zu placements, %d x %d, 4 samples a pixel; material instances: grid %zu, table %zu, own instances %zu; the table: %.2f MB\n", double(s.side), scene.placements.size(), s.width, s.height, all_grid.materials(),
 		table.materials(), own.materials(), double(table.table_bytes()) / 1e6);
 
-	const float street = -s.side / 2 + 30;
-	const std::pair<const char *, Eye> eyes[]{
-		{"street", {{street, 1.7f, s.side / 2 - 14}, {street, 2.6f, -s.side / 2}, 62}},
-		{"above", {{s.side * 0.55f, s.side * 0.6f, s.side * 0.75f}, {0, 0, 0}, 50}},
-	};
 	bool good = true;
-	for (const auto &[name, eye] : eyes) {
+	for (const auto &[name, eye] : district_eyes(s.side)) {
 		Way ways[]{
 			{"one ambient light", &all_grid, MeshLight::OneLight, false, {}},
 			{"all from the grid", &all_grid, MeshLight::Grid, false, {}},

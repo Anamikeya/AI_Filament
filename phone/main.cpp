@@ -2,7 +2,9 @@
 // counts frames. After that it stays open: a tap changes the lighting.
 //
 // What it finds goes to logcat under the tag AI_Filament and to files in the app's own storage; the file "done" is written
-// last. Extras, to try it out quickly: adb shell am start -n com.aifilament.phone/android.app.NativeActivity -e rounds 2
+// last. Extras: adb shell am start -n com.aifilament.phone/android.app.NativeActivity -e rounds 2 (to try it out quickly)
+// -e scene district (the district, src/district_run.h, in the room's place)
+#include "district_run.h"
 #include "phone_run.h"
 
 #include <filament/Engine.h>
@@ -82,6 +84,7 @@ public:
 		if (!rounds.empty()) {
 			options_.rounds = std::clamp(std::atoi(rounds.c_str()), 1, 1000);
 		}
+		in_district_ = extra(app, "scene") == "district";
 		std::remove(path("done").c_str());
 		std::remove(path("log.txt").c_str());
 	}
@@ -94,6 +97,7 @@ public:
 		}
 		run_.reset();
 		view_.reset();
+		district_.reset();
 		if (engine_) {
 			filament::Engine::destroy(&engine_);
 		}
@@ -149,6 +153,10 @@ public:
 	void tap()
 	{
 		if (finished_) {
+			if (in_district_) {
+				look_ = (look_ + 1) % aif::DistrictRun::shown_ways;
+				return;
+			}
 			look_ = look_ == int(aif::Look::EngineLight) ? int(aif::Look::BakedTwoLayers) : int(aif::Look::EngineLight);
 		}
 	}
@@ -156,6 +164,20 @@ public:
 	// Some work and a frame.
 	void turn()
 	{
+		if (in_district_) {
+			if (measuring_) {
+				measuring_ = district_->step();
+				if (!measuring_) {
+					show(0);
+				}
+				return;
+			}
+			const bool drawn = present_district();
+			if (!finished_) {
+				count(drawn);
+			}
+			return;
+		}
 		if (run_) {
 			// A sign of life now and then; the next batch starts by waiting for it to be over.
 			if (++steps_ % 8 == 0) {
@@ -188,6 +210,17 @@ private:
 
 	void start()
 	{
+		width_ = ANativeWindow_getWidth(app_->window);
+		height_ = ANativeWindow_getHeight(app_->window);
+		if (width_ < height_) {
+			std::swap(width_, height_); // The window may still be turning.
+		}
+		options_.width = width_;
+		options_.height = height_;
+		if (in_district_) {
+			start_district();
+			return;
+		}
 		const auto from = Clock::now();
 		const auto bytes = asset(app_, "test.room");
 		aif::CookedRoom room = aif::from_bytes(bytes.data(), bytes.size());
@@ -198,19 +231,53 @@ private:
 			throw std::runtime_error("Filament could not start");
 		}
 		view_ = std::make_unique<aif::RoomView>(*engine_, std::move(room), [this](const char *name) { return asset(app_, std::string("materials/") + name); });
-		width_ = ANativeWindow_getWidth(app_->window);
-		height_ = ANativeWindow_getHeight(app_->window);
-		if (width_ < height_) {
-			std::swap(width_, height_); // The window may still be turning.
-		}
-		options_.width = width_;
-		options_.height = height_;
 		log("START " + std::to_string(width_) + " x " + std::to_string(height_) + ", " + std::to_string(options_.rounds) + " rounds, ready in " +
 			std::to_string(int(seconds_since(from) * 1000)) + " ms; lightmap textures " + std::to_string(view_->texture_bytes(aif::Look::BakedTwoLayers)) +
 			" bytes in two layers, " + std::to_string(view_->texture_bytes(aif::Look::BakedOneLayer)) + " in one");
 		run_ = std::make_unique<aif::PhoneRun>(
 			*view_, options_, [this](const std::string &line) { log(line); },
 			[this](const std::string &name, const void *data, std::size_t size) { save(name, data, size); });
+	}
+
+	void start_district()
+	{
+		const auto from = Clock::now();
+		const auto bytes = asset(app_, "test.district");
+		filament::Engine::Config config; // Room for some thousands of things.
+		config.minCommandBufferSizeMB = 4;
+		config.commandBufferSizeMB = 16;
+		config.perRenderPassArenaSizeMB = 8;
+		config.perFrameCommandsSizeMB = 4;
+		config.driverHandleArenaSizeMB = 8;
+		engine_ = filament::Engine::Builder().backend(filament::Engine::Backend::OPENGL).config(&config).build();
+		if (!engine_) {
+			throw std::runtime_error("Filament could not start");
+		}
+		district_ = std::make_unique<aif::DistrictRun>(
+			*engine_, aif::district_from_bytes(bytes.data(), bytes.size()), [this](const char *name) { return asset(app_, std::string("materials/") + name); }, options_,
+			[this](const std::string &line) { log(line); }, [this](const std::string &name, const void *data, std::size_t size) { save(name, data, size); });
+		log("START " + std::to_string(width_) + " x " + std::to_string(height_) + ", " + std::to_string(options_.rounds) + " rounds, ready in " + std::to_string(int(seconds_since(from) * 1000)) + " ms");
+		measuring_ = true;
+	}
+
+	// Starts the time of a kind of lighting on the screen.
+	void show(int look)
+	{
+		look_ = look;
+		if (in_district_) {
+			district_->prepare(look);
+			for (int i = 0; i < 3; ++i) { // A new view's shaders are made with its first frames.
+				present_district();
+				engine_->flushAndWait();
+			}
+		}
+		shown_since_ = last_ = Clock::now();
+	}
+
+	bool present_district()
+	{
+		const int width = ANativeWindow_getWidth(app_->window), height = ANativeWindow_getHeight(app_->window);
+		return width > 0 && height > 0 && district_->present(screen_, look_, width, height);
 	}
 
 	bool present(aif::Look look)
@@ -228,7 +295,7 @@ private:
 	// Every kind of lighting twice, forwards and then backwards, so that a phone that slows down does so for all alike.
 	void count(bool drawn)
 	{
-		constexpr int looks = int(aif::Look::Nothing);
+		const int looks = in_district_ ? aif::DistrictRun::shown_ways : int(aif::Look::Nothing);
 		constexpr double each = 5, settle = 1;
 		const auto now = Clock::now();
 		const double shown = std::chrono::duration<double>(now - shown_since_).count();
@@ -241,9 +308,8 @@ private:
 		if (shown < settle + each) {
 			return;
 		}
-		shown_since_ = last_ = now;
 		if (++turn_ < 2 * looks) {
-			look_ = turn_ < looks ? turn_ : 2 * looks - 1 - turn_;
+			show(turn_ < looks ? turn_ : 2 * looks - 1 - turn_);
 			return;
 		}
 		for (int l = 0; l < looks; ++l) {
@@ -259,10 +325,10 @@ private:
 			char line[256];
 			std::snprintf(line, sizeof line,
 				"SCREEN %s: %.1f frames a second at 60%% size with FXAA, never more than the display's own rate; frame times: middle %.2f ms, 95 in 100 under %.2f ms",
-				aif::name_of(aif::Look(l)), 1000 * double(gaps.size()) / sum, gaps[gaps.size() / 2], gaps[gaps.size() * 95 / 100]);
+				in_district_ ? aif::DistrictRun::name_of_shown(l) : aif::name_of(aif::Look(l)), 1000 * double(gaps.size()) / sum, gaps[gaps.size() / 2], gaps[gaps.size() * 95 / 100]);
 			log(line);
 		}
-		look_ = int(aif::Look::BakedTwoLayers);
+		look_ = int(aif::Look::BakedTwoLayers); // Of the district: its small things lit from the table.
 		log(interrupted_ ? "DONE, but interrupted" : "DONE");
 		mark_done(interrupted_ ? "interrupted" : "complete");
 	}
@@ -273,6 +339,8 @@ private:
 	filament::SwapChain *screen_ = nullptr;
 	std::unique_ptr<aif::RoomView> view_;
 	std::unique_ptr<aif::PhoneRun> run_;
+	std::unique_ptr<aif::DistrictRun> district_;
+	bool in_district_ = false, measuring_ = false;
 	int width_ = 0, height_ = 0, look_ = 0, steps_ = 0;
 	bool finished_ = false, interrupted_ = false;
 	int turn_ = 0;

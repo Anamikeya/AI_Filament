@@ -1,5 +1,6 @@
 #include "mesh_view.h"
 
+#include "cpu_time.h"
 #include "district.h"
 
 #include <filament/Camera.h>
@@ -13,6 +14,7 @@
 #include <filament/RenderableManager.h>
 #include <filament/Renderer.h>
 #include <filament/Scene.h>
+#include <filament/Skybox.h>
 #include <filament/Texture.h>
 #include <filament/TextureSampler.h>
 #include <filament/TransformManager.h>
@@ -87,6 +89,7 @@ struct MeshView::Impl {
 	Table table;
 	filament::IndirectLight *ambient = nullptr;
 	std::array<fm::float3, 9> open_sky{};
+	filament::Skybox *skybox = nullptr; // One colour, for the window only.
 
 	struct Shape {
 		filament::VertexBuffer *vertices = nullptr;
@@ -142,6 +145,7 @@ struct MeshView::Impl {
 		}
 		free_target();
 		destroy(ambient);
+		destroy(skybox);
 		destroy(grid_light);
 		destroy(table.texture);
 		for (Shape &s : shapes) {
@@ -274,7 +278,7 @@ struct MeshView::Impl {
 		}
 		table.rows = (last - table.first) / Table::in_row + 1;
 		constexpr std::uint32_t wide = Table::in_row * Table::texels;
-		std::vector<fm::half4> texels(std::size_t(wide) * table.rows);
+		std::vector<fm::half4> texels(std::size_t(wide) * table.rows, fm::half4(fm::float4{0}));
 		for (std::size_t i = 0; i < things.size(); ++i) {
 			const std::uint32_t at = number(things[i]) - table.first;
 			fm::half4 *to = &texels[std::size_t(at / Table::in_row) * wide + at % Table::in_row * Table::texels];
@@ -386,7 +390,6 @@ struct MeshView::Impl {
 			s->view->setShadowType(filament::View::ShadowType::PCF);
 			s->view->setPostProcessingEnabled(false);
 			s->view->setBlendMode(filament::View::BlendMode::TRANSLUCENT);
-			s->view->setMultiSampleAntiAliasingOptions({.enabled = true, .sampleCount = 4});
 		}
 		for (const bake::Mesh &mesh : scene.meshes) {
 			shapes.push_back(shape_of(mesh));
@@ -481,10 +484,11 @@ struct MeshView::Impl {
 		}
 		auto &lights = engine.getLightManager();
 		filament::LightManager::ShadowOptions shadows;
-		shadows.mapSize = 2048;
-		shadows.shadowCascades = 4;
+		shadows.mapSize = std::uint32_t(shot.shadow_map);
+		shadows.shadowCascades = std::uint8_t(shot.shadow_cascades);
 		shadows.shadowFar = shot.shadow_distance;
 		lights.setShadowOptions(lights.getInstance(sun), shadows);
+		lights.setShadowCaster(lights.getInstance(sun), shot.shadows);
 		if (shot.sun) {
 			set.scene->addEntity(sun);
 		}
@@ -492,7 +496,32 @@ struct MeshView::Impl {
 		camera->setProjection(double(eye.vertical_fov_degrees), double(shot.width) / double(shot.height), 0.1, 4000.0);
 		set.view->setViewport({0, 0, std::uint32_t(shot.width), std::uint32_t(shot.height)});
 		set.view->setRenderTarget(target);
+		set.view->setMultiSampleAntiAliasingOptions({.enabled = shot.samples > 1, .sampleCount = std::uint8_t(shot.samples)});
 		return set;
+	}
+
+	// Outside of beginFrame and endFrame nothing waits for the screen.
+	Batch in_a_row(Set &set, int count)
+	{
+		std::deque<filament::Fence *> under_way; // Those Filament's thread has not come to, three at most, as in a game.
+		engine.flushAndWait();
+		const auto from = std::chrono::steady_clock::now();
+		const double calling = thread_seconds(), processor = process_seconds();
+		for (int i = 0; i < count; ++i) {
+			renderer->renderStandaloneView(set.view);
+			under_way.push_back(engine.createFence());
+			engine.flush();
+			if (under_way.size() > 3) {
+				filament::Fence::waitAndDestroy(under_way.front());
+				under_way.pop_front();
+			}
+		}
+		engine.flushAndWait(); // For the card as well.
+		const Batch b{std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(), thread_seconds() - calling, process_seconds() - processor};
+		for (filament::Fence *f : under_way) {
+			engine.destroy(f);
+		}
+		return b;
 	}
 };
 
@@ -557,28 +586,9 @@ FrameCost MeshView::time_frames(filament::SwapChain *to, const Eye &eye, const M
 			}
 		}
 	}
-	// Outside of beginFrame and endFrame nothing waits for the screen.
-	const auto in_a_row = [&](int count) {
-		std::deque<filament::Fence *> under_way; // Those Filament's thread has not come to, three at most, as in a game.
-		const auto from = std::chrono::steady_clock::now();
-		for (int i = 0; i < count; ++i) {
-			p.renderer->renderStandaloneView(set.view);
-			under_way.push_back(p.engine.createFence());
-			p.engine.flush();
-			if (under_way.size() > 3) {
-				filament::Fence::waitAndDestroy(under_way.front());
-				under_way.pop_front();
-			}
-		}
-		p.engine.flushAndWait(); // For the card as well.
-		for (filament::Fence *f : under_way) {
-			p.engine.destroy(f);
-		}
-		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() / count;
-	};
-	in_a_row(warming * 2); // The card's clock goes up by then.
+	p.in_a_row(set, warming * 2); // The card's clock goes up by then.
 	FrameCost cost;
-	cost.whole = in_a_row(frames * 2);
+	cost.whole = p.in_a_row(set, frames * 2).whole * 1000 / (frames * 2);
 	cost.frames = int(times.size());
 	set.scene->remove(p.sun);
 	p.free_target(); // Several views at this size would fill a card's memory. The renderer keeps pictures of its own.
@@ -598,6 +608,44 @@ FrameCost MeshView::time_frames(filament::SwapChain *to, const Eye &eye, const M
 	};
 	cost.app = median(0), cost.backend = median(1);
 	return cost;
+}
+
+Batch MeshView::draw_batch(const Eye &eye, const MeshShot &shot, int frames)
+{
+	Impl &p = *impl_;
+	Impl::Set &set = p.set_up(eye, shot);
+	const Batch b = p.in_a_row(set, frames);
+	set.scene->remove(p.sun);
+	p.renderer->skipFrame(); // The end of a frame, for Filament to take back what it no longer needs.
+	return b;
+}
+
+bool MeshView::present(filament::SwapChain *to, const Eye &eye, const MeshShot &shot, float scale, float exposure)
+{
+	Impl &p = *impl_;
+	Impl::Set &set = p.set_up(eye, shot);
+	if (!p.skybox) {
+		p.skybox = filament::Skybox::Builder().color({p.open_sky[0], 1}).build(p.engine);
+	}
+	filament::View &view = *set.view;
+	view.setRenderTarget(nullptr);
+	view.setBlendMode(filament::View::BlendMode::OPAQUE);
+	view.setPostProcessingEnabled(true);
+	view.setDynamicResolutionOptions({.minScale = {scale, scale}, .maxScale = {scale, scale}, .enabled = scale < 1, .homogeneousScaling = true});
+	set.scene->setSkybox(p.skybox);
+	p.camera->setExposure(1 / exposure); // Filament takes how much light is wanted for white: more is darker.
+	const bool begun = p.renderer->beginFrame(to);
+	if (begun) {
+		p.renderer->render(&view);
+		p.renderer->endFrame();
+	}
+	p.camera->setExposure(1.0f);
+	set.scene->setSkybox(nullptr);
+	view.setDynamicResolutionOptions({.enabled = false});
+	view.setPostProcessingEnabled(false);
+	view.setBlendMode(filament::View::BlendMode::TRANSLUCENT);
+	set.scene->remove(p.sun);
+	return begun;
 }
 
 std::size_t MeshView::materials() const

@@ -44,6 +44,14 @@ add_test(NAME phone_rehearsal COMMAND ${CMAKE_COMMAND} -DCOOK=$<TARGET_FILE:cook
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/phone_rehearsal.cmake WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(phone_rehearsal PROPERTIES RUN_SERIAL ON TIMEOUT 300)
 
+# The phone's run of the district, rehearsed here on a small one: every step goes through, and the table lights things as
+# material instances of their own do.
+add_test(NAME cook_district COMMAND cook_district ${CMAKE_BINARY_DIR}/tests/small.district --side 60 --places 16 --probes 64)
+set_tests_properties(cook_district PROPERTIES FIXTURES_SETUP small_district)
+add_test(NAME district_rehearsal COMMAND phone_rehearsal ${CMAKE_BINARY_DIR}/bin/materials ${CMAKE_BINARY_DIR}/tests/small.district
+	${CMAKE_BINARY_DIR}/tests/district_rehearsal --rounds 2 --batch 0.02 --size 820x360)
+set_tests_properties(district_rehearsal PROPERTIES FIXTURES_REQUIRED small_district RUN_SERIAL ON TIMEOUT 120)
+
 # A district of meshes drawn with its grid, against the path-traced picture: nearer than the best ambient light, movers too.
 add_test(NAME district_pictures COMMAND district_pictures ${CMAKE_BINARY_DIR}/bin/materials ${CMAKE_BINARY_DIR}/tests/district_small
 	--side 60 --size 320x180 --paths 64 --places 64 --probes 256 --max-error 0.045)

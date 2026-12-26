@@ -40,7 +40,10 @@ struct MeshShot {
 	MeshLight light = MeshLight::Grid;
 	bool sun = true;
 	rimgui::rt::vec3 ambient{1, 1, 1};
+	bool shadows = true; // Of the sun.
 	float shadow_distance = 120;
+	int shadow_map = 2048, shadow_cascades = 4;
+	int samples = 4; // A pixel; 1: no anti-aliasing.
 	int width = 960, height = 540;
 };
 
@@ -51,6 +54,13 @@ struct FrameCost {
 	double backend = 0; // On Filament's own thread, which talks to the graphics driver. The median.
 	double whole = 0;   // By the wall clock, a frame of many drawn in a row: about the slowest of the threads and the card.
 	int frames = 0;     // How many the threads were timed in.
+};
+
+// Many frames drawn in a row, off screen: seconds, from an idle graphics card to an idle one.
+struct Batch {
+	double whole = 0;     // By the wall clock.
+	double calling = 0;   // Of processor time on the thread that calls Filament.
+	double processor = 0; // Of processor time on all threads together, the graphics driver's too: what warms a phone up.
 };
 
 class MeshView {
@@ -69,6 +79,10 @@ public:
 	// many in a row, without waiting for the card in between, for the whole. That is the graphics card's own time where it is well above the
 	// threads': make the picture large enough. (The card's own clock is no use here: it counts waiting for the screen in.)
 	FrameCost time_frames(filament::SwapChain *, const Eye &, const MeshShot &, int frames);
+	Batch draw_batch(const Eye &, const MeshShot &, int frames);
+	// One frame to a window as a game would draw it on a phone: a part of its size, FXAA and tone mapping. The shot's size
+	// is the window's. False when Filament skipped the frame because the graphics card is behind.
+	bool present(filament::SwapChain *, const Eye &, const MeshShot &, float scale, float exposure);
 	std::size_t grid_bytes() const;
 	std::size_t table_bytes() const; // Of the texture with the things' own lights; 0 without one.
 	std::size_t materials() const; // Material instances the grid's picture is drawn with.

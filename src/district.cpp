@@ -41,10 +41,10 @@ Mesh ball_mesh(int rings)
 	return mesh;
 }
 
-Scene make_district(float side)
+Scene make_district(float side, int rings)
 {
 	Scene scene;
-	scene.meshes = {cube_mesh(), ball_mesh(12)};
+	scene.meshes = {cube_mesh(), ball_mesh(rings)};
 	scene.sun_direction = normalize({0.5f, 0.8f, 0.4f});
 	Dice dice;
 	const float half = side / 2;

@@ -253,13 +253,20 @@ new order. The app also checks that twice the pictures take twice the time, and 
 the path-traced reference. Last it shows each kind of lighting on the screen and counts frames. When it is done, a tap
 changes the lighting.
 
-It needs the Windows build first (its tools, and `cook_room`), and an Android SDK with NDK 29.0.14033849, CMake 3.31.5,
+The app can measure the district as well (`src/district_run.*`, baked by `cook_district`): its small things lit from the grid,
+from the table, by a material instance each, or everything by one ambient light. It is the 90 m one, with balls of 80
+triangles, not 528, and a shadow map as above, 30 m far. One way's scene is loaded at a time. A frame's time is a long batch's
+less a short one's, so that starting and stopping are not in it. Besides the time a frame takes, it gives the processor time
+of the calling thread and of all threads. It has run on this PC and the emulator only: there are no figures from a phone yet.
+
+It needs the Windows build first (its tools, `cook_room` and `cook_district`), and an Android SDK with NDK 29.0.14033849, CMake 3.31.5,
 platform 36, and a JDK or Android Studio.
 
 ```
 cmd /c "tools\android.cmd cmake -G Ninja -B build-android -DCMAKE_BUILD_TYPE=Release -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29"
 cmd /c "tools\android.cmd cmake --build build-android"
 powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>
+powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>-district -District
 ```
 
 The phone must have USB or wireless debugging on, be unlocked, and be left alone for the few minutes it takes. For the emulator, build with
@@ -275,6 +282,7 @@ The phone must have USB or wireless debugging on, be unlocked, and be left alone
 | `src/room.*`, `src/room_layout.*` | The test room: as the lab's objects, and as numbers |
 | `src/mesh_view.*`, `src/scene_reference.*`, `src/district.*`, `src/district_pictures.cpp`, `src/district_cost.cpp` | Triangle meshes drawn by Filament off screen, the same view path traced, the made-up district, the program that compares them, and the one that times their frames |
 | `src/cooked_room.*`, `src/cook_room.cpp` | The room with its baked light as one file, and the program that writes it |
+| `src/cooked_district.*`, `src/cook_district.cpp`, `src/district_run.*` | The same for the district: its light as one file, the program that writes it, and its measuring on the phone |
 | `src/room_view.*`, `src/phone_run.*` | The cooked room drawn by Filament alone, and the measuring: shared by the phone's app and `phone_rehearsal` |
 | `phone/`, `tools/measure_phone.ps1` | The phone's app, and the script that runs it and brings back the results |
 | `materials/`, `shaders/` | Filament materials; the lab's shaders, `reference.comp` among them |

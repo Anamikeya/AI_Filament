@@ -1,5 +1,7 @@
 // The phone's measuring run on this PC, without a window: phone_rehearsal <materials folder> <room file> <out folder>
-// [--rounds n] [--size WxH] [--batch seconds]. Its times say nothing about a phone; its pictures should be the lab's.
+// [--rounds n] [--size WxH] [--batch seconds]. A district file (cook_district) in the room's place: the district's run.
+// Its times say nothing about a phone; its pictures should be the lab's.
+#include "district_run.h"
 #include "phone_run.h"
 
 #include <algorithm>
@@ -31,15 +33,30 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &roo
 		filament::Engine *engine;
 		~Closing() { filament::Engine::destroy(engine); }
 	} closing{engine};
-	aif::RoomView view(*engine, aif::from_bytes(bytes.data(), bytes.size()), [&](const char *name) { return read(materials / name); });
+	const auto material = [&](const char *name) { return read(materials / name); };
+	const auto log = [](const std::string &line) { std::printf("%s\n", line.c_str()); };
 	bool saved = true;
-	aif::PhoneRun phone(
-		view, options, [](const std::string &line) { std::printf("%s\n", line.c_str()); },
-		[&](const std::string &name, const void *data, std::size_t size) {
-			std::ofstream file(out / name, std::ios::binary);
-			file.write(static_cast<const char *>(data), std::streamsize(size));
-			saved = saved && file.flush().good();
-		});
+	const auto save = [&](const std::string &name, const void *data, std::size_t size) {
+		std::ofstream file(out / name, std::ios::binary);
+		file.write(static_cast<const char *>(data), std::streamsize(size));
+		saved = saved && file.flush().good();
+	};
+	if (room.extension() == ".district") {
+		aif::DistrictRun district(*engine, aif::district_from_bytes(bytes.data(), bytes.size()), material, options, log, save);
+		while (district.step()) {
+		}
+		filament::SwapChain *screen = engine->createSwapChain(std::uint32_t(options.width), std::uint32_t(options.height));
+		int drawn = 0;
+		for (int i = 0; i < 5 * aif::DistrictRun::shown_ways; ++i) {
+			drawn += district.present(screen, i / 5, options.width, options.height) ? 1 : 0;
+			engine->flushAndWait();
+		}
+		engine->destroy(screen);
+		std::printf("SCREEN %d of %d frames drawn\n", drawn, 5 * aif::DistrictRun::shown_ways);
+		return saved && drawn > 0 && district.table_agrees() ? 0 : 1;
+	}
+	aif::RoomView view(*engine, aif::from_bytes(bytes.data(), bytes.size()), material);
+	aif::PhoneRun phone(view, options, log, save);
 	while (phone.step()) {
 	}
 	// What the phone does last: frames to a screen, with a ball rolling.
@@ -74,7 +91,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (!good) {
-		std::printf("phone_rehearsal <materials folder> <room file> <out folder> [--rounds n] [--size WxH] [--batch seconds]\n");
+		std::printf("phone_rehearsal <materials folder> <room or district file> <out folder> [--rounds n] [--size WxH] [--batch seconds]\n");
 		return 2;
 	}
 	try {

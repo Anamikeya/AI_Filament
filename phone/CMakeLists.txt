@@ -5,6 +5,7 @@ add_library(native_app_glue STATIC "${ANDROID_NDK}/sources/android/native_app_gl
 target_include_directories(native_app_glue SYSTEM PUBLIC "${ANDROID_NDK}/sources/android/native_app_glue")
 
 add_library(phone SHARED main.cpp "${_src}/phone_run.cpp" "${_src}/room_view.cpp" "${_src}/cooked_room.cpp" "${_src}/bake/bake.cpp"
+	"${_src}/district_run.cpp" "${_src}/cooked_district.cpp" "${_src}/district.cpp" "${_src}/mesh_view.cpp" "${_src}/cpu_time.cpp"
 	"${_src}/bake/light_grid.cpp" "${_src}/bake/scene.cpp" "${_src}/bake/scene_bake.cpp")
 target_include_directories(phone PRIVATE "${_src}" "${CMAKE_SOURCE_DIR}/rimgui/include")
 target_link_libraries(phone PRIVATE native_app_glue filament android nativewindow log EGL GLESv3)
@@ -21,9 +22,17 @@ add_custom_command(OUTPUT "${_assets}/test.room"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${_assets}/materials"
 	COMMAND "${_cook}" "${_assets}/test.room"
 	DEPENDS "${_cook}" VERBATIM)
-set(_files "${_assets}/test.room")
+set(_cook_district "${AIF_HOST_BUILD_DIR}/bin/cook_district.exe")
+if(NOT EXISTS "${_cook_district}")
+	message(FATAL_ERROR "Build for Windows first: no ${_cook_district}")
+endif()
+add_custom_command(OUTPUT "${_assets}/test.district"
+	COMMAND ${CMAKE_COMMAND} -E make_directory "${_assets}/materials"
+	COMMAND "${_cook_district}" "${_assets}/test.district"
+	DEPENDS "${_cook_district}" VERBATIM)
+set(_files "${_assets}/test.room" "${_assets}/test.district")
 file(GLOB _parts CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/materials/*.glsl")
-foreach(_name ambient baked baked_one probe grid)
+foreach(_name ambient baked baked_one probe grid table)
 	add_custom_command(OUTPUT "${_assets}/materials/${_name}.filamat"
 		COMMAND ${CMAKE_COMMAND} -E make_directory "${_assets}/materials"
 		COMMAND "${AIF_MATC}" -p ${AIF_MATC_PLATFORM} -a opengl -o "${_assets}/materials/${_name}.filamat" "${CMAKE_SOURCE_DIR}/materials/${_name}.mat"

@@ -1,7 +1,7 @@
 // A district of triangle meshes (district.h), baked, drawn by Filament with the light grid and with one ambient light, and
 // held against a path-traced picture of the same view. No window.
 //   district_pictures <materials folder> <out folder> [--side metres] [--spacing metres] [--size WxH] [--paths n]
-//     [--places n] [--probes n] [--hold x] [--objects x] [--max-error x]
+//     [--places n] [--probes n] [--hold x] [--objects x] [--rings n] [--max-error x]
 // The errors are root mean squares in display values, 0 to 1. The one ambient light is given the level, by channel and for
 // each view, that comes nearest the path-traced picture: no author could set it better. Exit 1 when the grid is further
 // off than --max-error anywhere, or no nearer than the ambient light: over all, on what moves,
@@ -32,12 +32,13 @@ using rimgui::rt::vec3;
 
 namespace {
 
-constexpr vec3 sun{12, 11.52f, 10.8f}; // The lab's room's sun and sky.
-constexpr float sky_strength = 1, exposure = 0.6f;
+constexpr vec3 sun = district_sun;
+constexpr float sky_strength = 1, exposure = district_exposure;
 
 struct Settings {
 	float side = 90, spacing = 2, hold = bake::Options{}.grid_hold, objects = 1, max_error = 0;
 	int width = 640, height = 360, paths = 144, places = 144, probes = 576; // About a minute.
+	int rings = 12;
 };
 
 Picture sum(const Picture &a, const Picture &b, vec3 scale = {1, 1, 1})
@@ -138,7 +139,7 @@ double seconds_since(std::chrono::steady_clock::time_point from)
 int run(const std::filesystem::path &materials, const std::filesystem::path &out, const Settings &s)
 {
 	std::filesystem::create_directories(out);
-	const bake::Scene scene = make_district(s.side);
+	const bake::Scene scene = make_district(s.side, s.rings);
 	bake::Options options;
 	options.probe_spacing = s.spacing;
 	options.samples = s.places;
@@ -148,7 +149,7 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 	const bake::Baked baked = bake::bake(scene, options);
 	std::printf("%.0f m, %zu placements: %d x %d x %d points, baked in %.1f s\n", double(s.side), scene.placements.size(), baked.probes.nx, baked.probes.ny, baked.probes.nz, baked.seconds);
 
-	// In a street that runs along z between two rows of blocks, 30 m apart from the district's edge on.
+	// In the street that is looked along.
 	const float street = -s.side / 2 + 30;
 	std::vector<Mover> movers{{{street - 1.6f, 1, s.side / 2 - 22}, {0.7f, 0.7f, 0.7f}, 1}, {{street + 1.8f, 1, s.side / 2 - 27}, {0.6f, 0.12f, 0.08f}, 1},
 		{{street, 1, s.side / 2 - 36}, {0.7f, 0.7f, 0.7f}, 1}};
@@ -198,13 +199,9 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 	}
 	std::printf("the grid's texture: %.2f MB; %zu things with a light of their own, in a table of %.2f MB; %zu material instances\n", double(view.grid_bytes()) / 1e6, own, double(view.table_bytes()) / 1e6, view.materials());
 
-	const std::pair<const char *, Eye> eyes[]{
-		{"street", {{street, 1.7f, s.side / 2 - 14}, {street, 2.6f, -s.side / 2}, 62}},
-		{"above", {{s.side * 0.55f, s.side * 0.6f, s.side * 0.75f}, {0, 0, 0}, 50}},
-	};
 	const bake::Tracer with(whole);
 	bool good = true;
-	for (const auto &[name, eye] : eyes) {
+	for (const auto &[name, eye] : district_eyes(s.side)) {
 		const auto from = std::chrono::steady_clock::now();
 		const Reference reference = trace_picture(whole, sun, sky_strength, eye, s.width, s.height, s.paths);
 		const Picture truth = sum(reference.direct, reference.bounced);
@@ -297,14 +294,16 @@ int main(int argc, char **argv)
 			s.hold = float(std::atof(value));
 		} else if (what == "--objects") {
 			s.objects = float(std::atof(value));
+		} else if (what == "--rings") {
+			s.rings = std::atoi(value);
 		} else if (what == "--max-error") {
 			s.max_error = float(std::atof(value));
 		} else {
 			good = what == "--size" && std::sscanf(value, "%dx%d", &s.width, &s.height) == 2;
 		}
 	}
-	if (!good || s.side < 60 || !(s.spacing > 0) || s.paths < 1 || s.places < 1 || s.probes < 1 || s.width < 1 || s.height < 1 || s.width > 8192 || s.height > 8192) {
-		std::printf("district_pictures <materials folder> <out folder> [--side metres, 60 or more] [--spacing metres] [--size WxH] [--paths n] [--places n] [--probes n] [--hold x] [--objects x] [--max-error x]\n");
+	if (!good || s.side < 60 || s.rings < 2 || !(s.spacing > 0) || s.paths < 1 || s.places < 1 || s.probes < 1 || s.width < 1 || s.height < 1 || s.width > 8192 || s.height > 8192) {
+		std::printf("district_pictures <materials folder> <out folder> [--side metres, 60 or more] [--spacing metres] [--size WxH] [--paths n] [--places n] [--probes n] [--hold x] [--objects x] [--rings n] [--max-error x]\n");
 		return 2;
 	}
 	try {

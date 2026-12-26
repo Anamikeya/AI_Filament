@@ -50,26 +50,29 @@ aif_add_materials(AI_Filament materials/baked.mat materials/probe.mat materials/
 
 # For the phone (phone/): cook_room bakes the room into one file, phone_rehearsal runs the phone's measuring here, and
 # show_picture makes a PNG of a picture the phone took.
-add_library(aif_cooked STATIC src/cooked_room.h src/cooked_room.cpp src/room_layout.h src/room_layout.cpp)
+add_library(aif_cooked STATIC src/bytes.h src/cooked_district.h src/cooked_district.cpp src/district.h src/district.cpp src/cooked_room.h src/cooked_room.cpp src/room_layout.h src/room_layout.cpp)
 target_link_libraries(aif_cooked PUBLIC aif_bake)
 add_executable(cook_room src/cook_room.cpp)
 target_link_libraries(cook_room PRIVATE aif_cooked)
-add_executable(phone_rehearsal src/phone_rehearsal.cpp src/phone_run.h src/phone_run.cpp src/room_view.h src/room_view.cpp)
+add_executable(cook_district src/cook_district.cpp)
+target_link_libraries(cook_district PRIVATE aif_cooked)
+add_executable(phone_rehearsal src/phone_rehearsal.cpp src/phone_run.h src/phone_run.cpp src/room_view.h src/room_view.cpp
+	src/district_run.h src/district_run.cpp src/mesh_view.h src/mesh_view.cpp src/cpu_time.h src/cpu_time.cpp)
 target_link_libraries(phone_rehearsal PRIVATE aif_cooked filament)
 add_dependencies(phone_rehearsal AI_Filament_materials)
 add_executable(show_picture src/show_picture.cpp)
 target_link_libraries(show_picture PRIVATE aif_cooked)
 # A district of triangle meshes, baked, drawn by Filament and held against a path-traced picture of it.
-add_executable(district_pictures src/district_pictures.cpp src/district.h src/district.cpp src/mesh_view.h src/mesh_view.cpp
+add_executable(district_pictures src/district_pictures.cpp src/district.h src/district.cpp src/mesh_view.h src/mesh_view.cpp src/cpu_time.h src/cpu_time.cpp
 	src/scene_reference.h src/scene_reference.cpp src/picture.h)
 target_link_libraries(district_pictures PRIVATE aif_bake filament)
 add_dependencies(district_pictures AI_Filament_materials)
-add_executable(district_cost src/district_cost.cpp src/district.h src/district.cpp src/mesh_view.h src/mesh_view.cpp src/scene_reference.h src/picture.h)
+add_executable(district_cost src/district_cost.cpp src/district.h src/district.cpp src/mesh_view.h src/mesh_view.cpp src/cpu_time.h src/cpu_time.cpp src/scene_reference.h src/picture.h)
 target_link_libraries(district_cost PRIVATE aif_bake filament)
 add_dependencies(district_cost AI_Filament_materials)
-set_target_properties(cook_room phone_rehearsal show_picture district_pictures district_cost PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set_target_properties(cook_room cook_district phone_rehearsal show_picture district_pictures district_cost PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-foreach(_target aif_bake aif_cooked cook_room phone_rehearsal show_picture district_pictures district_cost AI_Filament)
+foreach(_target aif_bake aif_cooked cook_room cook_district phone_rehearsal show_picture district_pictures district_cost AI_Filament)
 	if(MSVC)
 		target_compile_options(${_target} PRIVATE /W4 /permissive- /utf-8)
 		target_compile_definitions(${_target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
