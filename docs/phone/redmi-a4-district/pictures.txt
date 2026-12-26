@@ -1,0 +1,2 @@
+PICTURE street against this PC's: rmse 0.0014 (0.0014 0.0015 0.0013), mean difference +0.0000 -0.0000 -0.0000
+PICTURE above against this PC's: rmse 0.0007 (0.0006 0.0007 0.0007), mean difference -0.0000 -0.0001 -0.0001

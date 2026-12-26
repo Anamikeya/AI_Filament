@@ -54,7 +54,7 @@ does not come evenly from all sides, so it is a look that is nearly right, not t
 boxes make one wall, as round the window. Texels on a chart's edge now take the mean of both charts there (`stitch` in
 `src/bake/bake.cpp`).
 
-Not measured: anything on a phone, or Filament's own GPU time. Filament draws in its own OpenGL context, so the
+Costs on a phone are under "On a phone". Not measured: Filament's own GPU time. Filament draws in its own OpenGL context, so the
 lab's GPU time for it cannot be relied on, and its CPU time includes waiting for the GPU.
 
 Limits: boxes only, not turned; Lambert surfaces, no reflections; only balls dim the baked light, and only roughly. A new
@@ -165,7 +165,7 @@ the bake takes no longer to speak of (33 s, was 31).
   At 90 m the whole frame is the card's time, and all ways are within 0.25 ms of each other. At 300 m it is the processor's;
   the driver thread's own times are left out, as they fell in two groups there (6 and 13 ms for the same picture).
   What is left, about 11 ms on the calling thread in the street, is Filament going through 20,000 things one by one, whatever
-  lights them: a level of that size needs far things left out or put together. Nothing of this is measured on a phone.
+  lights them: a level of that size needs far things left out or put together. The 300 m one is not measured on a phone.
 - **What is still wrong:** the ground between things that stand close gets soft dark smudges where the picture has none.
   A light by direction only does not change along a thing: one half in a doorway's light is lit evenly.
   One that stands half under ground made of an open sheet (not a solid) is lit too dark, as its places below count too.
@@ -214,7 +214,7 @@ holds other light for each way it is asked. The lightmap is then no longer neede
 - **A new sun colour or sky strength** fills the same texture anew; only a new bake makes a new one. A grid too large for
   the graphics card's 3D textures is refused with a message.
 - **Not done:** surfaces that are not boxes' faces, the fit for a level of a district's size (it is one solve over
-  everything), and its cost on a phone.
+  everything), and the thin lines it shows on one phone ("On a phone").
 
 ## Build (Windows, Visual Studio with C++, CMake 3.25 or later, Ninja)
 
@@ -257,7 +257,7 @@ The app can measure the district as well (`src/district_run.*`, baked by `cook_d
 from the table, by a material instance each, or everything by one ambient light. It is the 90 m one, with balls of 80
 triangles, not 528, and a shadow map as above, 30 m far. One way's scene is loaded at a time. A frame's time is a long batch's
 less a short one's, so that starting and stopping are not in it. Besides the time a frame takes, it gives the processor time
-of the calling thread and of all threads. It has run on this PC and the emulator only: there are no figures from a phone yet.
+of the calling thread and of all threads.
 
 It needs the Windows build first (its tools, `cook_room` and `cook_district`), and an Android SDK with NDK 29.0.14033849, CMake 3.31.5,
 platform 36, and a JDK or Android Studio.
@@ -271,6 +271,45 @@ powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>-district -Distri
 
 The phone must have USB or wireless debugging on, be unlocked, and be left alone for the few minutes it takes. For the emulator, build with
 `-DANDROID_ABI=x86_64`: Filament's window code crashes in its translation of arm64 programs. Its times mean nothing.
+
+### Measured: a Redmi A4 5G (Android 16, 1640 x 720 at 60 pictures a second), 26 December 2026
+
+On the charger, 35 to 36 degrees at the battery, never slowed down for heat. Twice the pictures took 1.94 to 2.12 times as long
+in every check. One phone, one run each. Milliseconds a frame, the middle of 30 rounds (room) and of 8 (district). The room:
+
+| Light | 60% size, shadows | 60% size, no shadows | Full size, shadows | Error against the reference |
+|---|---|---|---|---|
+| The engine's one ambient light | 4.3 | 2.9 | 11.3 | 0.141 |
+| The cheapest one ambient light | 4.9 | 3.4 | 12.8 | 0.141 |
+| Baked, two layers | 7.5 | 5.9 | 19.8 | 0.023 |
+| Baked, one layer | 7.5 | 5.8 | 19.6 | 0.023 |
+| Light grid | 8.2 | 6.4 | 21.4 | 0.024 |
+
+Baked light costs about 3.2 ms more than the engine's own at 60% size and the grid 3.8, all of it for the pixels: at 32 x 18
+the difference is lost in the noise. A frame at 60 a second has 16.7 ms, so every kind fits at 60% size, and baked light with
+shadows does not at full size. A moving thing's light from the probes takes 1.85 microseconds.
+
+The 90 m district, 1810 things, at 60% size with shadows (street / above):
+
+| Way | ms a frame | All threads' processor time, ms |
+|---|---|---|
+| One ambient light for everything | 6.6 / 3.9 | 6.0 / 4.9 |
+| All from the grid | 8.0 / 4.7 | 6.2 / 5.1 |
+| Small things from the table | 8.4 / 4.9 | 5.7 / 5.1 |
+| Small things from the table, not instanced | 9.4 / 5.8 | 6.5 / 5.4 |
+| A material instance a small thing | 8.8 / 5.6 | 8.0 / 7.1 |
+
+- The table costs 0.5 / 0.25 ms more than the grid (round by round), and a material instance a thing 1.1 / 1.0 ms. The whole of
+  the baked light costs 1.8 / 1.0 ms more than one ambient light.
+- At 32 x 18 the table costs more over the grid than at 60% size: 0.9 / 1.6 ms. Its reads are for each corner, so that is
+  where it would show, but why it is more there than in the larger picture is not known.
+- On the screen all ways, in both scenes, held 60 frames a second, the display's own rate, at 60% size with FXAA.
+- The phone's pictures of the district are within 0.0014 of this PC's (root of the mean square). One thing differs to the
+  eye: **thin upright lines** on the green building in the street, the clearest 2 pixels wide and 6 of 255 levels off.
+  Probably the phone's own blending between the grid's cells; not looked into yet.
+
+Not measured: heat over a long game, battery use, a level larger than 90 m, moving things in the district, other phones.
+Records: `docs/phone/redmi-a4-room`, `docs/phone/redmi-a4-district`.
 
 ## Code
 
