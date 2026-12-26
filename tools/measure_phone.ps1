@@ -4,12 +4,18 @@
 # -Out gets log.txt, batches.csv, phone.txt (what phone, how warm before and after) and a PNG of each kind of lighting,
 # compared with the path-traced reference. -District: the district is measured in the room's place; its pictures are
 # compared with those that phone_rehearsal takes of it on this PC. No serial: the only phone there is.
+# -HeatMinutes n: in place of all that, the district's street stays on the screen for n minutes (at -Percent of the
+# screen's size), and -Out gets heat.csv (frames, from the app) and warmth.csv (temperatures, battery, slowing down).
+# -NoInstall: the app that is on the phone already is this one.
 param(
 	[Parameter(Mandatory = $true)][string]$Out,
 	[string]$Serial = "",
 	[int]$Rounds = 0,
 	[switch]$District,
+	[switch]$NoInstall,
 	[int]$TimeoutSeconds = 0,
+	[int]$HeatMinutes = 0,
+	[int]$Percent = 60,
 	[string]$Build = "build",
 	[string]$AndroidBuild = "build-android"
 )
@@ -17,7 +23,7 @@ $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot
 # The district's frames take a phone longer.
 if (-not $Rounds) { $Rounds = if ($District) { 8 } else { 30 } }
-if (-not $TimeoutSeconds) { $TimeoutSeconds = if ($District) { 1800 } else { 900 } }
+if (-not $TimeoutSeconds) { $TimeoutSeconds = if ($HeatMinutes) { $HeatMinutes * 60 + 300 } elseif ($District) { 1800 } else { 900 } }
 $package = "com.aifilament.phone"
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
 $adb = "$sdk\platform-tools\adb.exe"
@@ -46,18 +52,38 @@ function Get-Heat {
 	"thermal: " + ((& $adb -s $Serial shell "dumpsys thermalservice | grep -E 'Thermal Status|mName=(CPU|GPU|SKIN|skin|cpu|gpu)' | sort -u | head -20") -join "; ").Trim()
 }
 
-Invoke-Adb install -r (Join-Path $repo "$AndroidBuild\AI_Filament.apk") | Out-Host
+if (-not $NoInstall) { Invoke-Adb install -r (Join-Path $repo "$AndroidBuild\AI_Filament.apk") | Out-Host }
 $about = @("measured: $(Get-Date -Format 'yyyy-MM-dd HH:mm')", ("phone: " + ((Invoke-Adb shell "getprop ro.product.manufacturer; getprop ro.product.model; getprop ro.build.version.release") -join ", ")))
 $about += "low power mode: " + (Invoke-Adb shell "settings get global low_power" | Out-String).Trim()
 $about += "-- before"
 $about += Get-Heat
 Invoke-Adb shell "am force-stop $package" | Out-Null
 Invoke-Adb shell "run-as $package sh -c 'rm -f files/*'" | Out-Null # An earlier run's.
-Invoke-Adb shell "am start -W -n $package/android.app.NativeActivity -e rounds $Rounds$(if ($District) { ' -e scene district' })" | Out-Host
+Invoke-Adb shell "am start -W -n $package/android.app.NativeActivity -e rounds $Rounds$(if ($District) { ' -e scene district' })$(if ($HeatMinutes) { " -e heat $HeatMinutes -e percent $Percent" })" | Out-Host
 # Meanwhile, on the PC. Start-Process, as PowerShell does not wait for a program with windows by itself.
 $scratch = Join-Path $repo "$Build\phone-pictures"
 New-Item -ItemType Directory -Force $scratch | Out-Null
-if ($District) {
+$began = Get-Date
+# One line of the phone's own sensors. Status: 0 not slowed down, 1 light, 2 moderate, 3 severe.
+function Add-Warmth {
+	$said = & $adb -s $Serial shell "dumpsys thermalservice; dumpsys battery"
+	$now = @(); $in = $false
+	foreach ($line in $said) {
+		if ($line -match "Current temperatures from HAL") { $in = $true } elseif ($line -match "Current cooling devices") { $in = $false }
+		if ($in) { $now += $line }
+	}
+	function Get-Value([string]$name) { (@($now | Where-Object { $_ -match "mName=$name," } | ForEach-Object { if ($_ -match "mValue=([-0-9.]+)") { [double]$Matches[1] } }) | Measure-Object -Maximum).Maximum }
+	function Get-Match([string]$pattern) { foreach ($line in $said) { if ($line -match $pattern) { return $Matches[1] } } } # Nothing where a phone does not say.
+	$status = Get-Match "Thermal Status: (\d+)"
+	$cooling = @($said | Where-Object { $_ -match "CoolingDevice\{mValue=([1-9]\d*), .*mName=([^}]+)\}" } | ForEach-Object { $null = $_ -match "mValue=(\d+), .*mName=([^}]+)\}"; "$($Matches[2])=$($Matches[1])" } | Sort-Object -Unique) -join " "
+	$level = Get-Match "^\s*level: (\d+)"
+	$power = [bool]($said | Select-String "powered: true")
+	Add-Content -Encoding Ascii (Join-Path $Out "warmth.csv") ([string]::Format([Globalization.CultureInfo]::InvariantCulture, "{0:0},{1},{2},{3},{4},{5},{6},{7},{8}",
+		((Get-Date) - $began).TotalSeconds, (Get-Value "battery"), (Get-Value "skin"), (Get-Value "gpu"), (Get-Value "CPU\d"), $status, $cooling, $level, [int]$power))
+}
+if ($HeatMinutes) {
+	Set-Content -Encoding Ascii (Join-Path $Out "warmth.csv") "seconds,battery_c,skin_c,gpu_c,cpu_c,status,cooling,battery_level,on_charger"
+} elseif ($District) {
 	$lab = Start-Process "$bin\phone_rehearsal.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $repo -RedirectStandardOutput "$scratch\lab.log" -ArgumentList (
 		"`"$bin\materials`" `"$district_file`" `"$scratch\district`" --rounds 1 --batch 0.02")
 } else {
@@ -65,10 +91,12 @@ if ($District) {
 	$lab = Start-Process "$bin\AI_Filament.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $repo -ArgumentList ("--hidden --no-settings " +
 		"--resolution 1280x720 --technique `"Path-traced reference`" --frames 600 --save-view `"$scratch\reference.png`" --log `"$scratch\lab.log`"")
 }
-$null = $lab.Handle # Without it, ExitCode stays empty.
+if ($lab) { $null = $lab.Handle } # Without it, ExitCode stays empty.
+$next = Get-Date
 $end = (Get-Date).AddSeconds($TimeoutSeconds)
 while ($true) {
 	Start-Sleep -Seconds 3
+	if ($HeatMinutes -and (Get-Date) -ge $next) { Add-Warmth; $next = (Get-Date).AddSeconds(30) }
 	$state = ((& $adb -s $Serial shell "run-as $package cat files/done 2>/dev/null; pidof $package") -join " ").Trim()
 	if ($state -match "^(complete|interrupted|failed)") { break }
 	if (-not $state) { & $adb -s $Serial shell "run-as $package cat files/log.txt" | Out-Host; throw "the app is no longer running" }
@@ -88,6 +116,12 @@ Copy-FromPhone "log.txt" (Join-Path $Out "log.txt")
 Get-Content (Join-Path $Out "log.txt") | Out-Host
 if ($state -match "^failed") { throw "the app failed; its log is above" }
 if ($state -match "^interrupted") { throw "the app left the screen while measuring: run it again" }
+if ($HeatMinutes) {
+	Invoke-Adb shell "am force-stop $package" | Out-Null # It would go on drawing, and warming the phone.
+	Copy-FromPhone "heat.csv" (Join-Path $Out "heat.csv")
+	Get-Content (Join-Path $Out "heat.csv") | Out-Host
+	return
+}
 Copy-FromPhone "batches.csv" (Join-Path $Out "batches.csv")
 
 if (-not $lab.WaitForExit(120000) -or $lab.ExitCode -ne 0) { throw "the lab could not make the reference picture; see $scratch\lab.log" }

@@ -1,0 +1,4 @@
+DISTRICT 90 m, 1810 things, 1800 with a light of their own, 144120 triangles
+START 1640 x 720, 30 rounds, ready in 87 ms
+HEAT 20 minutes of own_light_table at 60% size
+DONE

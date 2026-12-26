@@ -4,6 +4,8 @@
 // What it finds goes to logcat under the tag AI_Filament and to files in the app's own storage; the file "done" is written
 // last. Extras: adb shell am start -n com.aifilament.phone/android.app.NativeActivity -e rounds 2 (to try it out quickly)
 // -e scene district (the district, src/district_run.h, in the room's place)
+// -e heat 20 (nothing is measured first: the district's street stays on the screen for 20 minutes, to see what warmth does)
+// -e percent 100 (with heat: drawn at this part of the screen's size, 60 if not said)
 #include "district_run.h"
 #include "phone_run.h"
 
@@ -85,6 +87,15 @@ public:
 			options_.rounds = std::clamp(std::atoi(rounds.c_str()), 1, 1000);
 		}
 		in_district_ = extra(app, "scene") == "district";
+		const std::string heat = extra(app, "heat"), percent = extra(app, "percent");
+		if (!heat.empty()) {
+			heat_minutes_ = std::clamp(std::atoi(heat.c_str()), 1, 120);
+			in_district_ = true;
+		}
+		if (!percent.empty()) {
+			scale_ = float(std::clamp(std::atoi(percent.c_str()), 10, 100)) / 100;
+		}
+		std::remove(path("heat.csv").c_str());
 		std::remove(path("done").c_str());
 		std::remove(path("log.txt").c_str());
 	}
@@ -164,6 +175,11 @@ public:
 	// Some work and a frame.
 	void turn()
 	{
+		if (heat_minutes_ && !warming_) { // Only now is there a screen to draw to.
+			show(heat_way);
+			began_ = shown_since_;
+			warming_ = true;
+		}
 		if (in_district_) {
 			if (measuring_) {
 				measuring_ = district_->step();
@@ -173,7 +189,9 @@ public:
 				return;
 			}
 			const bool drawn = present_district();
-			if (!finished_) {
+			if (!finished_ && heat_minutes_) {
+				keep_warm(drawn);
+			} else if (!finished_) {
 				count(drawn);
 			}
 			return;
@@ -257,6 +275,12 @@ private:
 			*engine_, aif::district_from_bytes(bytes.data(), bytes.size()), [this](const char *name) { return asset(app_, std::string("materials/") + name); }, options_,
 			[this](const std::string &line) { log(line); }, [this](const std::string &name, const void *data, std::size_t size) { save(name, data, size); });
 		log("START " + std::to_string(width_) + " x " + std::to_string(height_) + ", " + std::to_string(options_.rounds) + " rounds, ready in " + std::to_string(int(seconds_since(from) * 1000)) + " ms");
+		if (heat_minutes_) {
+			char line[160];
+			std::snprintf(line, sizeof line, "HEAT %d minutes of %s at %d%% size", heat_minutes_, aif::DistrictRun::name_of_shown(heat_way), int(std::lround(scale_ * 100)));
+			log(line);
+			return;
+		}
 		measuring_ = true;
 	}
 
@@ -277,7 +301,7 @@ private:
 	bool present_district()
 	{
 		const int width = ANativeWindow_getWidth(app_->window), height = ANativeWindow_getHeight(app_->window);
-		return width > 0 && height > 0 && district_->present(screen_, look_, width, height);
+		return width > 0 && height > 0 && district_->present(screen_, look_, width, height, scale_);
 	}
 
 	bool present(aif::Look look)
@@ -290,6 +314,47 @@ private:
 	void roll()
 	{
 		view_->move_ball(0, {0.7f + 1.5f * std::sin(float(seconds_since(began_))), 0.4f, 0.4f});
+	}
+
+	// The heat test: frames to the screen without a pause. Every half minute, a line of how they came, and how long the
+	// scene takes when the display's rate does not hold it back (DistrictRun::time_shown).
+	void keep_warm(bool drawn)
+	{
+		constexpr double each = 30;
+		const auto now = Clock::now();
+		std::vector<double> &gaps = gaps_[0];
+		if (drawn) {
+			if (counting_) {
+				gaps.push_back(std::chrono::duration<double, std::milli>(now - last_).count());
+			}
+			counting_ = true;
+			last_ = now;
+		}
+		if (std::chrono::duration<double>(now - shown_since_).count() < each) {
+			return;
+		}
+		if (gaps.empty()) {
+			throw std::runtime_error("no frames reached the screen");
+		}
+		double sum = 0;
+		for (const double g : gaps) {
+			sum += g;
+		}
+		std::sort(gaps.begin(), gaps.end());
+		const auto at = [&](std::size_t in_1000) { return gaps[std::min(gaps.size() * in_1000 / 1000, gaps.size() - 1)]; };
+		const double a_frame = district_->time_shown(look_, ANativeWindow_getWidth(app_->window), ANativeWindow_getHeight(app_->window), scale_);
+		const double since = seconds_since(began_);
+		char line[200];
+		std::snprintf(line, sizeof line, "%.0f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f\n", since, 1000 * double(gaps.size()) / sum, at(500), at(950), at(990), gaps.back(), a_frame);
+		heat_ += line;
+		save("heat.csv", heat_.data(), heat_.size());
+		gaps.clear();
+		counting_ = false; // The gap that the timing made is not one of the frames'.
+		shown_since_ = Clock::now();
+		if (since >= heat_minutes_ * 60) {
+			log(interrupted_ ? "DONE, but interrupted" : "DONE");
+			mark_done(interrupted_ ? "interrupted" : "complete");
+		}
 	}
 
 	// Every kind of lighting twice, forwards and then backwards, so that a phone that slows down does so for all alike.
@@ -344,6 +409,11 @@ private:
 	int width_ = 0, height_ = 0, look_ = 0, steps_ = 0;
 	bool finished_ = false, interrupted_ = false;
 	int turn_ = 0;
+	static constexpr int heat_way = 2; // Small things lit from the table, the dearest of the ways a game would use.
+	int heat_minutes_ = 0;
+	float scale_ = 0.6f;
+	bool counting_ = false, warming_ = false;
+	std::string heat_ = "seconds,frames_a_second,gap_middle_ms,gap_95_ms,gap_99_ms,gap_worst_ms,ms_a_frame\n";
 	std::vector<double> gaps_[aif::look_count]; // Between frames, milliseconds.
 	Clock::time_point began_ = Clock::now(), shown_since_ = began_, last_ = began_;
 };

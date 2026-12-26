@@ -278,10 +278,17 @@ void DistrictRun::prepare(int way)
 	engine_.setAutomaticInstancingEnabled(ways[way].instancing);
 }
 
-bool DistrictRun::present(filament::SwapChain *to, int way, int width, int height)
+bool DistrictRun::present(filament::SwapChain *to, int way, int width, int height, float scale)
 {
 	prepare(way);
-	return view_->present(to, district_eyes(district_.side)[0].eye, shot({way, 0, true, width, height, 0, {}, {}, {}}), 0.6f, district_exposure);
+	return view_->present(to, district_eyes(district_.side)[0].eye, shot({way, 0, true, width, height, 0, {}, {}, {}}), scale, district_exposure);
+}
+
+double DistrictRun::time_shown(int way, int width, int height, float scale)
+{
+	prepare(way);
+	const auto part = [&](int n) { return std::max(int(std::lround(float(n) * scale)), 1); };
+	return measure({way, 0, true, part(width), part(height), 0, {}, {}, {}}, 30).whole * 1000;
 }
 
 } // namespace aif

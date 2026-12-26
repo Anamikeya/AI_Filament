@@ -29,7 +29,11 @@ public:
 	static constexpr int shown_ways = 4;
 	static const char *name_of_shown(int);
 	void prepare(int shown);
-	bool present(filament::SwapChain *, int shown, int width, int height);
+	bool present(filament::SwapChain *, int shown, int width, int height, float scale = 0.6f);
+	// Milliseconds that the scene of what `present` shows takes, off screen and as fast as the phone can: whether a long time
+	// on the screen has slowed it down, also where the display's rate hides that. Without FXAA, tone mapping and scaling up to
+	// the window, so it is less than a whole frame on the screen. Takes about a third of a second on a phone.
+	double time_shown(int shown, int width, int height, float scale = 0.6f);
 
 private:
 	struct Way;

@@ -47,13 +47,18 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &roo
 		}
 		filament::SwapChain *screen = engine->createSwapChain(std::uint32_t(options.width), std::uint32_t(options.height));
 		int drawn = 0;
+		double timed = 0;
 		for (int i = 0; i < 5 * aif::DistrictRun::shown_ways; ++i) {
 			drawn += district.present(screen, i / 5, options.width, options.height) ? 1 : 0;
 			engine->flushAndWait();
+			if (i % 5 == 2) { // Between frames on the screen, as the heat test does.
+				timed = district.time_shown(i / 5, options.width, options.height);
+				std::printf("TIMED %.2f ms a frame\n", timed);
+			}
 		}
 		engine->destroy(screen);
 		std::printf("SCREEN %d of %d frames drawn\n", drawn, 5 * aif::DistrictRun::shown_ways);
-		return saved && drawn > 0 && district.table_agrees() ? 0 : 1;
+		return saved && drawn > 0 && timed > 0 && district.table_agrees() ? 0 : 1;
 	}
 	aif::RoomView view(*engine, aif::from_bytes(bytes.data(), bytes.size()), material);
 	aif::PhoneRun phone(view, options, log, save);

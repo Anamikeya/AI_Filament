@@ -272,6 +272,7 @@ cmd /c "tools\android.cmd cmake -G Ninja -B build-android -DCMAKE_BUILD_TYPE=Rel
 cmd /c "tools\android.cmd cmake --build build-android"
 powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>
 powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>-district -District
+powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>-heat -HeatMinutes 20
 ```
 
 The phone must have USB or wireless debugging on, be unlocked, and be left alone for the few minutes it takes. For the emulator, build with
@@ -312,8 +313,17 @@ The 90 m district, 1810 things, at 60% size with shadows (street / above):
 - The phone's pictures of the district are within 0.0011 of this PC's (root of the mean square). In the first run thin upright
   lines stood on the green building; the bake was at fault and is mended ("The fit put values of hundreds", above).
 
-Not measured: heat over a long game, battery use, a level larger than 90 m, moving things in the district, other phones.
-Records: `docs/phone/redmi-a4-room`, `docs/phone/redmi-a4-district`.
+**Twenty minutes** of the district's street on the screen (small things from the table, 60% size, shadows, on the charger) did not
+slow the phone down: 59.9 frames a second in every half minute, 99 in 100 frames within 23 ms, the longest 36 ms. The scene
+alone, timed off screen every half minute, took 8.19 ms in the first five minutes and 8.21 in the last five. The battery
+went from 31 to 35 degrees and stayed there from the ninth minute; the skin, as the phone calls it, from 36 to 41, still
+creeping up at the end (it slows down at 50); Android reported no slowing down at any time. The picture stood still and left the card idle about
+half the time: a game that fills the 16.7 ms will be warmer.
+
+The times above, but for those of the screen, are without FXAA, tone mapping and scaling up to the screen.
+
+Not measured: heat with the card fully busy, battery use, a level larger than 90 m, moving things in the district, other phones.
+Records: `docs/phone/redmi-a4-room`, `docs/phone/redmi-a4-district`, `docs/phone/redmi-a4-heat`.
 
 ## Code
 
