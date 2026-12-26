@@ -87,6 +87,8 @@ struct MeshView::Impl {
 		std::uint32_t first = 0, rows = 0;
 	};
 	Table table;
+	std::vector<utils::Entity> in_table;
+	std::vector<utils::Entity> lamps;
 	filament::IndirectLight *ambient = nullptr;
 	std::array<fm::float3, 9> open_sky{};
 	filament::Skybox *skybox = nullptr; // One colour, for the window only.
@@ -112,6 +114,8 @@ struct MeshView::Impl {
 
 	filament::Texture *color = nullptr, *depth = nullptr;
 	filament::RenderTarget *target = nullptr;
+	filament::Texture *window = nullptr; // In a window's place, for whole frames off screen.
+	filament::RenderTarget *window_target = nullptr;
 	int width = 0, height = 0;
 
 	explicit Impl(filament::Engine &e) : engine(e) {}
@@ -125,8 +129,47 @@ struct MeshView::Impl {
 		}
 	}
 
+	void put_out()
+	{
+		for (utils::Entity &e : lamps) {
+			by_grid.scene->remove(e);
+			by_one_light.scene->remove(e);
+			engine.destroy(e);
+			utils::EntityManager::get().destroy(e);
+		}
+		lamps.clear();
+	}
+
+	void light(const std::vector<LiveLamp> &live)
+	{
+		put_out();
+		using filament::LightManager;
+		for (const LiveLamp &l : live) {
+			const utils::Entity e = utils::EntityManager::get().create();
+			lamps.push_back(e);
+			LightManager::ShadowOptions shadows;
+			shadows.mapSize = std::uint32_t(l.shadow_map);
+			const bool cone = l.lamp.outer > 0;
+			LightManager::Builder(cone ? LightManager::Type::SPOT : LightManager::Type::POINT)
+				.position(to_filament(l.lamp.at))
+				.direction(to_filament(l.lamp.axis))
+				.spotLightCone(l.lamp.inner, cone ? l.lamp.outer : 1.0f)
+				.falloff(l.lamp.reach)
+				.color(filament::LinearColor{l.intensity.x, l.intensity.y, l.intensity.z})
+				.intensityCandela(1.0f)
+				.castShadows(l.shadows)
+				.shadowOptions(shadows)
+				.build(engine, e);
+			by_grid.scene->addEntity(e);
+			by_one_light.scene->addEntity(e);
+		}
+	}
+
 	~Impl()
 	{
+		if (!lamps.empty()) {
+			put_out();
+		}
 		for (Set *s : {&by_grid, &by_one_light}) {
 			for (utils::Entity &e : s->things) {
 				engine.destroy(e);
@@ -216,15 +259,22 @@ struct MeshView::Impl {
 		if (!grid.fits(Texture::getMaxTextureSize(engine, Texture::Sampler::SAMPLER_3D))) {
 			throw std::runtime_error("the light grid is too large for this graphics card's 3D textures: use a larger probe spacing");
 		}
-		std::vector<fm::half4> texels;
-		texels.reserve(grid.light.size());
-		for (const auto &v : grid.light) {
-			texels.push_back(fm::half4(fm::float4{v[0], v[1], v[2], v[3]}));
-		}
-		grid.light.clear();
 		const auto nx = std::uint32_t(grid.nx), ny = std::uint32_t(grid.ny * 3), nz = std::uint32_t(grid.nz);
 		grid_light = Texture::Builder().width(nx).height(ny).depth(nz).levels(1).sampler(Texture::Sampler::SAMPLER_3D).format(Texture::InternalFormat::RGBA16F).build(engine);
-		grid_light->setImage(engine, 0, 0, 0, 0, nx, ny, nz, hand_over<Texture::PixelBufferDescriptor>(std::move(texels), Texture::Format::RGBA, Texture::Type::HALF));
+		fill_grid(grid.light);
+		grid.light.clear();
+	}
+
+	void fill_grid(const std::vector<std::array<float, 4>> &light)
+	{
+		using filament::Texture;
+		std::vector<fm::half4> texels;
+		texels.reserve(light.size());
+		for (const auto &v : light) {
+			texels.push_back(fm::half4(fm::float4{v[0], v[1], v[2], v[3]}));
+		}
+		grid_light->setImage(engine, 0, 0, 0, 0, std::uint32_t(grid.nx), std::uint32_t(grid.ny * 3), std::uint32_t(grid.nz),
+			hand_over<Texture::PixelBufferDescriptor>(std::move(texels), Texture::Format::RGBA, Texture::Type::HALF));
 	}
 
 	filament::MaterialInstance *colour(Set &set, vec3 albedo, const std::vector<Mover> &movers)
@@ -277,10 +327,24 @@ struct MeshView::Impl {
 			last = std::max(last, number(e));
 		}
 		table.rows = (last - table.first) / Table::in_row + 1;
+		in_table = things;
+		constexpr std::uint32_t wide = Table::in_row * Table::texels;
+		using filament::Texture;
+		table.texture = Texture::Builder().width(wide).height(table.rows).levels(1).sampler(Texture::Sampler::SAMPLER_2D).format(Texture::InternalFormat::RGBA16F).build(engine);
+		fill_table(lights);
+		for (auto &colour : by_grid.table_colours) {
+			colour.second->setParameter("lights", table.texture, filament::TextureSampler(filament::TextureSampler::MinFilter::NEAREST, filament::TextureSampler::MagFilter::NEAREST));
+			colour.second->setParameter("firstThing", int(table.first));
+		}
+	}
+
+	void fill_table(const std::vector<bake::Harmonics> &lights)
+	{
+		using filament::Texture;
 		constexpr std::uint32_t wide = Table::in_row * Table::texels;
 		std::vector<fm::half4> texels(std::size_t(wide) * table.rows, fm::half4(fm::float4{0}));
-		for (std::size_t i = 0; i < things.size(); ++i) {
-			const std::uint32_t at = number(things[i]) - table.first;
+		for (std::size_t i = 0; i < in_table.size(); ++i) {
+			const std::uint32_t at = number(in_table[i]) - table.first;
 			fm::half4 *to = &texels[std::size_t(at / Table::in_row) * wide + at % Table::in_row * Table::texels];
 			const bake::Harmonics &l = lights[i];
 			const float left[7]{l[7].x, l[7].y, l[7].z, l[8].x, l[8].y, l[8].z, 0};
@@ -288,13 +352,7 @@ struct MeshView::Impl {
 				to[k] = fm::half4(fm::float4{to_filament(l[k]), left[k]});
 			}
 		}
-		using filament::Texture;
-		table.texture = Texture::Builder().width(wide).height(table.rows).levels(1).sampler(Texture::Sampler::SAMPLER_2D).format(Texture::InternalFormat::RGBA16F).build(engine);
 		table.texture->setImage(engine, 0, hand_over<Texture::PixelBufferDescriptor>(std::move(texels), Texture::Format::RGBA, Texture::Type::HALF));
-		for (auto &colour : by_grid.table_colours) {
-			colour.second->setParameter("lights", table.texture, filament::TextureSampler(filament::TextureSampler::MinFilter::NEAREST, filament::TextureSampler::MagFilter::NEAREST));
-			colour.second->setParameter("firstThing", int(table.first));
-		}
 	}
 
 	// Its table comes with make_table.
@@ -394,7 +452,7 @@ struct MeshView::Impl {
 		for (const bake::Mesh &mesh : scene.meshes) {
 			shapes.push_back(shape_of(mesh));
 		}
-		std::vector<utils::Entity> in_table;
+		std::vector<utils::Entity> tabled_things;
 		std::vector<bake::Harmonics> table_lights;
 		for (const bake::Placement &p : scene.placements) {
 			if (p.two_sided) {
@@ -417,11 +475,11 @@ struct MeshView::Impl {
 					return !own || &set != &by_grid ? colour(set, p.albedo, movers) : tabled ? table_colour(p.albedo, movers) : own_colour(set, p.albedo, light, movers);
 				});
 			if (tabled && e) {
-				in_table.push_back(e);
+				tabled_things.push_back(e);
 				table_lights.push_back(light);
 			}
 		}
-		make_table(in_table, table_lights);
+		make_table(tabled_things, table_lights);
 		if (!movers.empty()) {
 			shapes.push_back(shape_of(ball_mesh(24)));
 			const Shape ball = shapes.back();
@@ -444,6 +502,8 @@ struct MeshView::Impl {
 
 	void free_target()
 	{
+		destroy(window_target);
+		destroy(window);
 		destroy(target);
 		destroy(color);
 		destroy(depth);
@@ -500,6 +560,73 @@ struct MeshView::Impl {
 		return set;
 	}
 
+	// A set drawn as a game shows it: a part of the size, FXAA, tone mapping and a plain sky; and as before again.
+	void dress(Set &set, filament::RenderTarget *to, float scale, float exposure)
+	{
+		if (!skybox) {
+			skybox = filament::Skybox::Builder().color({open_sky[0], 1}).build(engine);
+		}
+		set.view->setRenderTarget(to);
+		set.view->setBlendMode(filament::View::BlendMode::OPAQUE);
+		set.view->setPostProcessingEnabled(true);
+		set.view->setDynamicResolutionOptions({.minScale = {scale, scale}, .maxScale = {scale, scale}, .enabled = scale < 1, .homogeneousScaling = true});
+		set.scene->setSkybox(skybox);
+		camera->setExposure(1 / exposure); // Filament takes how much light is wanted for white: more is darker.
+	}
+
+	void undress(Set &set)
+	{
+		camera->setExposure(1.0f);
+		set.scene->setSkybox(nullptr);
+		set.view->setDynamicResolutionOptions({.enabled = false});
+		set.view->setPostProcessingEnabled(false);
+		set.view->setBlendMode(filament::View::BlendMode::TRANSLUCENT);
+	}
+
+	filament::RenderTarget *in_a_windows_place()
+	{
+		if (!window_target) {
+			using filament::RenderTarget;
+			using filament::Texture;
+			window = Texture::Builder().width(std::uint32_t(width)).height(std::uint32_t(height)).levels(1).format(Texture::InternalFormat::RGBA8).usage(Texture::Usage::COLOR_ATTACHMENT | Texture::Usage::SAMPLEABLE).build(engine);
+			window_target = RenderTarget::Builder().texture(RenderTarget::AttachmentPoint::COLOR, window).build(engine);
+		}
+		return window_target;
+	}
+
+	// What was just drawn to a target of this size; bytes become 0 to 1.
+	Picture read(filament::RenderTarget *from, filament::Texture::Type type)
+	{
+		using filament::Texture;
+		const bool bytes = type == Texture::Type::UBYTE;
+		const std::size_t values = std::size_t(width) * std::size_t(height) * 4;
+		Picture picture{width, height, std::vector<float>(values)};
+		std::vector<std::uint8_t> small(bytes ? values : 0);
+		auto *done = new bool(false); // On the heap, as a read that comes too late still sets it.
+		void *to = bytes ? static_cast<void *>(small.data()) : static_cast<void *>(picture.rgba.data());
+		renderer->readPixels(from, 0, 0, std::uint32_t(width), std::uint32_t(height),
+			Texture::PixelBufferDescriptor(to, values * (bytes ? 1 : sizeof(float)), Texture::Format::RGBA, type, [](void *, std::size_t, void *user) { *static_cast<bool *>(user) = true; }, done));
+		for (int i = 0; i < 100 && !*done; ++i) {
+			engine.flushAndWait();
+		}
+		if (!*done) {
+			new std::vector<float>(std::move(picture.rgba)); // They must outlive a read that may still come: let them.
+			new std::vector<std::uint8_t>(std::move(small));
+			throw std::runtime_error("the picture could not be read back");
+		}
+		delete done;
+		renderer->skipFrame();
+		for (std::size_t i = 0; i < small.size(); ++i) {
+			picture.rgba[i] = float(small[i]) / 255;
+		}
+		const std::size_t row = std::size_t(width) * 4; // Filament hands over the top row first.
+		for (std::size_t y = 0; y < std::size_t(height) / 2; ++y) {
+			const auto low = picture.rgba.begin() + std::ptrdiff_t(y * row), high = picture.rgba.begin() + std::ptrdiff_t((std::size_t(height) - 1 - y) * row);
+			std::swap_ranges(low, low + std::ptrdiff_t(row), high);
+		}
+		return picture;
+	}
+
 	// Outside of beginFrame and endFrame nothing waits for the screen.
 	Batch in_a_row(Set &set, int count)
 	{
@@ -535,34 +662,42 @@ MeshView::MeshView(filament::Engine &engine, const bake::Scene &scene, bake::Lig
 
 MeshView::~MeshView() = default;
 
+void MeshView::set_light(const bake::LightGrid &grid, const std::vector<bake::Harmonics> &objects)
+{
+	Impl &p = *impl_;
+	if (grid.nx != p.grid.nx || grid.ny != p.grid.ny || grid.nz != p.grid.nz || objects.size() != p.in_table.size()) {
+		throw std::runtime_error("the new light is not of this scene's shape");
+	}
+	p.fill_grid(grid.light);
+	if (!objects.empty()) {
+		p.fill_table(objects);
+	}
+}
+
+void MeshView::set_lamps(const std::vector<LiveLamp> &lamps)
+{
+	impl_->light(lamps);
+}
+
 Picture MeshView::take_picture(const Eye &eye, const MeshShot &shot)
 {
 	Impl &p = *impl_;
 	Impl::Set &set = p.set_up(eye, shot);
 	p.renderer->renderStandaloneView(set.view);
-
-	Picture picture{shot.width, shot.height, std::vector<float>(std::size_t(shot.width) * std::size_t(shot.height) * 4)};
-	auto *done = new bool(false); // On the heap, as a read that comes too late still sets it.
-	using filament::Texture;
-	p.renderer->readPixels(p.target, 0, 0, std::uint32_t(shot.width), std::uint32_t(shot.height),
-		Texture::PixelBufferDescriptor(picture.rgba.data(), picture.rgba.size() * sizeof(float), Texture::Format::RGBA, Texture::Type::FLOAT,
-			[](void *, std::size_t, void *user) { *static_cast<bool *>(user) = true; }, done));
-	for (int i = 0; i < 100 && !*done; ++i) {
-		p.engine.flushAndWait();
-	}
 	set.scene->remove(p.sun);
-	if (!*done) {
-		new std::vector<float>(std::move(picture.rgba)); // It must outlive a read that may still come: let it.
-		throw std::runtime_error("the picture could not be read back");
-	}
-	delete done;
-	p.renderer->skipFrame();
-	const std::size_t row = std::size_t(shot.width) * 4; // Filament hands over the top row first.
-	for (std::size_t y = 0; y < std::size_t(shot.height) / 2; ++y) {
-		const auto low = picture.rgba.begin() + std::ptrdiff_t(y * row), high = picture.rgba.begin() + std::ptrdiff_t((std::size_t(shot.height) - 1 - y) * row);
-		std::swap_ranges(low, low + std::ptrdiff_t(row), high);
-	}
-	return picture;
+	return p.read(p.target, filament::Texture::Type::FLOAT);
+}
+
+Picture MeshView::take_finished(const Eye &eye, const MeshShot &shot)
+{
+	Impl &p = *impl_;
+	Impl::Set &set = p.set_up(eye, shot);
+	filament::RenderTarget *to = p.in_a_windows_place();
+	p.dress(set, to, shot.finished_from, 1);
+	p.renderer->renderStandaloneView(set.view);
+	p.undress(set);
+	set.scene->remove(p.sun);
+	return p.read(to, filament::Texture::Type::UBYTE);
 }
 
 FrameCost MeshView::time_frames(filament::SwapChain *to, const Eye &eye, const MeshShot &shot, int frames)
@@ -614,7 +749,13 @@ Batch MeshView::draw_batch(const Eye &eye, const MeshShot &shot, int frames)
 {
 	Impl &p = *impl_;
 	Impl::Set &set = p.set_up(eye, shot);
+	if (shot.finished_from > 0) {
+		p.dress(set, p.in_a_windows_place(), shot.finished_from, 1);
+	}
 	const Batch b = p.in_a_row(set, frames);
+	if (shot.finished_from > 0) {
+		p.undress(set);
+	}
 	set.scene->remove(p.sun);
 	p.renderer->skipFrame(); // The end of a frame, for Filament to take back what it no longer needs.
 	return b;
@@ -624,26 +765,13 @@ bool MeshView::present(filament::SwapChain *to, const Eye &eye, const MeshShot &
 {
 	Impl &p = *impl_;
 	Impl::Set &set = p.set_up(eye, shot);
-	if (!p.skybox) {
-		p.skybox = filament::Skybox::Builder().color({p.open_sky[0], 1}).build(p.engine);
-	}
-	filament::View &view = *set.view;
-	view.setRenderTarget(nullptr);
-	view.setBlendMode(filament::View::BlendMode::OPAQUE);
-	view.setPostProcessingEnabled(true);
-	view.setDynamicResolutionOptions({.minScale = {scale, scale}, .maxScale = {scale, scale}, .enabled = scale < 1, .homogeneousScaling = true});
-	set.scene->setSkybox(p.skybox);
-	p.camera->setExposure(1 / exposure); // Filament takes how much light is wanted for white: more is darker.
+	p.dress(set, nullptr, scale, exposure);
 	const bool begun = p.renderer->beginFrame(to);
 	if (begun) {
-		p.renderer->render(&view);
+		p.renderer->render(set.view);
 		p.renderer->endFrame();
 	}
-	p.camera->setExposure(1.0f);
-	set.scene->setSkybox(nullptr);
-	view.setDynamicResolutionOptions({.enabled = false});
-	view.setPostProcessingEnabled(false);
-	view.setBlendMode(filament::View::BlendMode::TRANSLUCENT);
+	p.undress(set);
 	set.scene->remove(p.sun);
 	return begun;
 }

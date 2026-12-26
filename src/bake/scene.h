@@ -30,12 +30,29 @@ struct Placement {
 	bool two_sided = false; // Drawn from behind as well: light is fitted to both sides of it. Not for solids.
 };
 
+// A lamp: a point that shines all round or in a cone, as Filament's point and spot lights do (surface_light_punctual.fs), so
+// that a renderer may draw the light that comes straight from it. Its light is a layer of its own (Baked::lamps), baked for
+// an intensity of 1 candela, white: a lamp can be switched, dimmed and coloured without baking again.
+struct Lamp {
+	vec3 at;
+	float reach = 10; // Metres. No light from there on; it fades out before.
+	vec3 axis{0, -1, 0}; // Of the cone, unit length.
+	// From the axis to where the light begins to fade and to where it ends, in radians, up to a quarter turn; outer 0: all round.
+	float inner = 0, outer = 0;
+	float size = 0; // Radius of the ball that shines, metres. It only makes shadows soft.
+	// Whether what comes straight from the lamp is in the layer as well. If not, it is the renderer's to draw, as the sun's.
+	bool direct = false;
+};
+// How much light arrives from a lamp of 1 candela on a surface that faces it, nothing between.
+float falls_on(const Lamp &, vec3 point);
+
 struct Scene {
 	std::vector<Mesh> meshes;
 	std::vector<Placement> placements;
 	vec3 sun_direction{0, 1, 0}; // As Room's.
 	float sun_arc = -1;
 	Sky sky;
+	std::vector<Lamp> lamps; // Up to max_lamps.
 };
 
 // What a ray meets.

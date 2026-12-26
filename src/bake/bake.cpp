@@ -88,7 +88,7 @@ struct RoomWorld {
 		}
 		return out;
 	}
-	bool blocked(vec3 o, vec3 d) const { return room.blocked(o, d); }
+	bool blocked(vec3 o, vec3 d, float distance = 1e30f) const { return room.blocked(o, d, distance); }
 	vec3 sky(vec3 d) const { return room.sky.radiance(d); }
 };
 

@@ -27,7 +27,7 @@
 
 namespace aif::bake {
 
-constexpr int max_sun_steps = 16;
+constexpr int max_sun_steps = 16, max_lamps = 4;
 
 struct Box {
 	vec3 lo, hi, albedo;
@@ -119,6 +119,12 @@ struct ProbeGrid {
 	Probe sample(const Blocked &blocked, vec3 point) const;
 };
 
+// The light of one lamp of a scene (Scene::lamps) at an intensity of 1: as the probes saw it, as fitted for pixels, and of
+// the things with a light of their own, one a placement (empty without any).
+struct LampLight {
+	std::vector<Harmonics> probes, fitted, objects;
+};
+
 struct Baked {
 	Lightmap lightmap;
 	ProbeGrid probes;
@@ -126,6 +132,7 @@ struct Baked {
 	// the light on their surfaces. For a day their sun layer at each height, as the probes'.
 	std::vector<Probe> objects;
 	std::vector<std::vector<Harmonics>> object_sun_steps;
+	std::vector<LampLight> lamps; // One for each of a scene's.
 	double seconds = 0;
 	std::uint64_t rays = 0;
 	std::size_t fingerprint = 0; // Of the room and the options it was baked from.

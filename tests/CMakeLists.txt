@@ -7,7 +7,7 @@ endforeach()
 
 add_executable(mesh_tests mesh_tests.cpp)
 target_link_libraries(mesh_tests PRIVATE aif_bake)
-foreach(case rays turned tree same_light by_hand repeatable small_things rounding)
+foreach(case rays turned tree same_light by_hand repeatable small_things rounding lamps lamp_layers)
 	add_test(NAME mesh.${case} COMMAND mesh_tests ${case})
 endforeach()
 
@@ -56,6 +56,17 @@ set_tests_properties(district_rehearsal PROPERTIES FIXTURES_REQUIRED small_distr
 add_test(NAME district_pictures COMMAND district_pictures ${CMAKE_BINARY_DIR}/bin/materials ${CMAKE_BINARY_DIR}/tests/district_small
 	--side 60 --size 320x180 --paths 64 --places 64 --probes 256 --max-error 0.045)
 set_tests_properties(district_pictures PROPERTIES RUN_SERIAL ON TIMEOUT 300)
+
+# The home by daylight and by its lamps, against path-traced pictures: a lamp's light all from the grid, or in part in real time.
+add_test(NAME home_pictures COMMAND home_pictures ${CMAKE_BINARY_DIR}/bin/materials ${CMAKE_BINARY_DIR}/tests/home_small
+	--size 240x135 --paths 36 --spacing 0.33 --places 144 --probes 256 --max-error 0.032)
+set_tests_properties(home_pictures PROPERTIES RUN_SERIAL ON TIMEOUT 300)
+# And the phone's run of it, rehearsed.
+add_test(NAME cook_home COMMAND cook_home ${CMAKE_BINARY_DIR}/tests/small.home --spacing 0.5 --places 16 --probes 64)
+set_tests_properties(cook_home PROPERTIES FIXTURES_SETUP small_home)
+add_test(NAME home_rehearsal COMMAND phone_rehearsal ${CMAKE_BINARY_DIR}/bin/materials ${CMAKE_BINARY_DIR}/tests/small.home
+	${CMAKE_BINARY_DIR}/tests/home_rehearsal --rounds 2 --batch 0.02 --size 820x360)
+set_tests_properties(home_rehearsal PROPERTIES FIXTURES_REQUIRED small_home RUN_SERIAL ON TIMEOUT 120)
 
 # That the frames of the district can be timed, each way of lighting it; not how long they take. By hand, with the defaults,
 # for the times.

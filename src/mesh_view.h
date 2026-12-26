@@ -36,6 +36,14 @@ enum class ObjectLights {
 	Instances, // Each in a material instance of its own (probe.mat), as what moves: to compare with.
 };
 
+// A lamp whose light, straight from it, is drawn in real time (bake::Lamp has what the fields mean).
+struct LiveLamp {
+	bake::Lamp lamp;
+	rimgui::rt::vec3 intensity; // Candela, by colour.
+	bool shadows = true;        // One shadow map for a cone, six for a lamp that shines all round.
+	int shadow_map = 512;
+};
+
 struct MeshShot {
 	MeshLight light = MeshLight::Grid;
 	bool sun = true;
@@ -45,6 +53,9 @@ struct MeshShot {
 	int shadow_map = 2048, shadow_cascades = 4;
 	int samples = 4; // A pixel; 1: no anti-aliasing.
 	int width = 960, height = 540;
+	// For draw_batch: above 0, the whole of a frame as `present` draws it, the picture drawn at this part of its size, then
+	// FXAA, tone mapping and scaling up. 0: the picture alone.
+	float finished_from = 0;
 };
 
 // What a frame costs, in milliseconds. The threads and the graphics card run beside each other in a game, so the slowest sets
@@ -74,7 +85,13 @@ public:
 	MeshView(const MeshView &) = delete;
 	MeshView &operator=(const MeshView &) = delete;
 
+	// Other baked light, of the same shape: what LightLayers::mix gives. `objects`: of the things with a light of their own, in
+	// the order of their placements. Only with ObjectLights::Table. Drawn with from the next frame on.
+	void set_light(const bake::LightGrid &, const std::vector<bake::Harmonics> &objects);
+	void set_lamps(const std::vector<LiveLamp> &); // In place of those before.
 	Picture take_picture(const Eye &, const MeshShot &);
+	// The whole frame that draw_batch draws for a shot with `finished_from`: as shown on a screen, 0 to 1.
+	Picture take_finished(const Eye &, const MeshShot &);
 	// Draws `frames` frames, after some that do not count, each finished before the next, for the threads' times; then twice as
 	// many in a row, without waiting for the card in between, for the whole. That is the graphics card's own time where it is well above the
 	// threads': make the picture large enough. (The card's own clock is no use here: it counts waiting for the screen in.)

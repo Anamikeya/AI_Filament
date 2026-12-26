@@ -632,6 +632,146 @@ void small_things_case()
 	check(fingerprint(scene, o) != fingerprint(scene, other), "the hold is part of the fingerprint");
 }
 
+// Light that comes back from a lamp in a shut box, and straight from one, against sums done by hand.
+void lamps_case()
+{
+	// The fall-off is Filament's: over the square of the distance, faded out at the reach, and in a cone by its cosine.
+	Lamp lamp;
+	lamp.at = {0, 2, 0};
+	lamp.reach = 4;
+	near_to(falls_on(lamp, {0, 0, 0}), 0.9375f * 0.9375f / 4, 1e-6f, "two metres off, of a reach of four");
+	near_to(falls_on(lamp, {0, -2, 0}), 0, 1e-6f, "at the end of its reach");
+	lamp.reach = 1000;
+	lamp.outer = pi / 3;
+	near_to(falls_on(lamp, {0, 0, 0}), 0.25f, 1e-4f, "on the axis of a cone");
+	near_to(falls_on(lamp, {3, 1.9f, 0}), 0, 1e-6f, "outside the cone");
+	const float c = std::cos(pi / 4), in = (c - 0.5f) / (std::cos(0.5f * pi / 180) - 0.5f);
+	near_to(falls_on(lamp, {2, 0, 0}), in * in / 8, 1e-4f, "half way across the cone");
+
+	// A grey box, 4 x 3 x 5 m, shut, reflecting half. All the light that leaves the lamp, 4 pi, is met by the walls again and
+	// again: what has bounced adds up to 4 pi (1/2 + 1/4 + ...) = 4 pi, spread over the walls.
+	Room box;
+	const vec3 half{0.5f, 0.5f, 0.5f};
+	const vec3 lo{-2, 0, -2.5f}, hi{2, 3, 2.5f};
+	box.boxes = {{{-2.2f, -0.2f, -2.7f}, {2.2f, 0, 2.7f}, half}, {{-2.2f, 3, -2.7f}, {2.2f, 3.2f, 2.7f}, half}, {{-2.2f, 0, -2.7f}, {-2, 3, 2.7f}, half},
+		{{2, 0, -2.7f}, {2.2f, 3, 2.7f}, half}, {{-2, 0, -2.7f}, {2, 3, -2.5f}, half}, {{-2, 0, 2.5f}, {2, 3, 2.7f}, half}};
+	Scene scene = scene_of(box);
+	lamp = {};
+	lamp.at = {0.4f, 1.7f, -0.3f};
+	lamp.reach = 1000;
+	scene.lamps = {lamp, lamp};
+	scene.lamps[1].direct = true;
+	Options o = quick();
+	o.bounces = 20;
+	const Baked baked = bake(scene, o);
+	check(baked.finished && baked.lamps.size() == 2, "a lamp a layer");
+	if (baked.lamps.size() != 2) {
+		return;
+	}
+	const LightLayers layers = light_layers(baked);
+	check(layers.layers.size() == 4, "the sky, the sun and two lamps");
+	LightGrid grid;
+	std::vector<Harmonics> objects;
+	const auto mean_over_walls = [&](const std::vector<vec3> &strengths) {
+		layers.mix(strengths, grid, objects);
+		double sum = 0, area = 0;
+		constexpr int across = 40;
+		for (int axis = 0; axis < 3; ++axis) {
+			for (int end = 0; end < 2; ++end) {
+				const vec3 size = hi - lo;
+				const float wide[3]{size.x, size.y, size.z}, piece = wide[(axis + 1) % 3] * wide[(axis + 2) % 3] / (across * across);
+				for (int i = 0; i < across * across; ++i) {
+					float at[3], normal[3]{};
+					at[axis] = end ? wide[axis] : 0;
+					at[(axis + 1) % 3] = wide[(axis + 1) % 3] * (float(i % across) + 0.5f) / across;
+					at[(axis + 2) % 3] = wide[(axis + 2) % 3] * (float(i / across) + 0.5f) / across;
+					normal[axis] = end ? -1.0f : 1.0f;
+					sum += double(look_up(grid, lo + vec3{at[0], at[1], at[2]}, {normal[0], normal[1], normal[2]}).y * piece);
+					area += double(piece);
+				}
+			}
+		}
+		return float(sum / area) * pi;
+	};
+	const float walls = 2 * (4 * 3 + 4 * 5 + 3 * 5), once = 4 * pi / walls; // What the lamp gives straight, on average.
+	const vec3 none{0, 0, 0}, one{1, 1, 1};
+	near_to(mean_over_walls({none, none, one, none}) / once, 1, 0.03f, "what has bounced in a grey box");
+	near_to(mean_over_walls({none, none, none, one}) / once, 2, 0.05f, "with what comes straight from the lamp");
+	near_to(mean_over_walls({one, one, none, none}), 0, 2e-3f, "next to no sky or sun in a shut box");
+	near_to(mean_over_walls({none, none, one * 3, {0, 2, 0}}) / once, 3 + 4, 0.2f, "lamps add up, each at its own strength");
+	const Tracer world(scene);
+	ProbeGrid seen = baked.probes;
+	for (std::size_t i = 0; i < seen.probes.size(); ++i) {
+		seen.probes[i].sun = baked.lamps[1].probes[i];
+	}
+	const vec3 middle{-0.6f, 1.2f, 0.9f};
+	const Probe there = seen.sample([&](vec3 from, vec3 d, float distance) { return world.blocked(from, d, distance); }, middle);
+	const vec3 to = lamp.at - middle, d = normalize(to);
+	// Of light from one side nine numbers keep 1.0625 times what a surface facing it gets (1/4 + 1/2 + 5/16); with what bounced
+	// about as much as on the walls.
+	near_to(evaluate(there.sun, d).x * pi, 1.0625f / dot(to, to) + once, 0.15f / dot(to, to), "a probe facing the lamp");
+}
+
+// Layers are of one lamp each: baked beside others or alone, near or behind a wall.
+void lamp_layers_case()
+{
+	Scene scene = scene_of(yard());
+	Lamp a, b;
+	a.at = {-2, 1.2f, 1.6f}; // Beside the thin wall.
+	b.at = {1.8f, 1.6f, -1.5f};
+	b.size = 0.1f;
+	b.direct = true;
+	Options o = quick();
+	o.object_size = 2.5f; // The block, a metre high.
+	scene.lamps = {a, b};
+	const Baked both = bake(scene, o);
+	scene.lamps = {a};
+	const Baked first = bake(scene, o);
+	scene.lamps = {b};
+	const Baked second = bake(scene, o);
+	scene.lamps = {};
+	const Baked dark = bake(scene, o);
+	check(both.finished && first.finished && second.finished && dark.lamps.empty() && light_layers(dark).layers.size() == 2, "baked");
+	const LightLayers together = light_layers(both), alone[2]{light_layers(first), light_layers(second)};
+	LightGrid x, y;
+	std::vector<Harmonics> of_x, of_y;
+	for (std::size_t l = 0; l < 2; ++l) {
+		std::vector<vec3> strengths(4);
+		strengths[2 + l] = {1, 1, 1};
+		together.mix(strengths, x, of_x);
+		alone[l].mix({{}, {}, {1, 1, 1}}, y, of_y);
+		int bright = 0;
+		for (int i = 0; i < 2000; ++i) {
+			bright += look_up(x, {-2.7f + 0.0028f * float(i), 0, 2 - 0.002f * float(i)}, {0, 1, 0}).x > 0;
+		}
+		check(bright > 1000, "the lamp lights the floor");
+		check(x.light.size() == y.light.size() && std::memcmp(x.light.data(), y.light.data(), x.light.size() * sizeof x.light[0]) == 0, "a lamp's layer is its own");
+		check(of_x.size() == 1 && of_y.size() == 1, "the block has a light of its own");
+		if (of_x.size() == 1 && of_y.size() == 1) {
+			check(std::memcmp(of_x.data(), of_y.data(), sizeof of_x[0]) == 0 && evaluate(of_x[0], {0, 1, 0}).x > 0, "and so is the lamp's light on it");
+		}
+	}
+	for (std::size_t l = 0; l < 2; ++l) {
+		check(std::memcmp(together.layers[l].grid.data(), light_layers(dark).layers[l].grid.data(), x.light.size() * sizeof x.light[0]) == 0, "sky and sun are as they were without lamps");
+	}
+	scene.lamps = {a, b};
+	Options one = o, many = o;
+	one.threads = 1, many.threads = 7;
+	const LightLayers p = light_layers(bake(scene, one)), q = light_layers(bake(scene, many));
+	check(std::memcmp(p.layers[3].grid.data(), q.layers[3].grid.data(), p.layers[3].grid.size() * sizeof p.layers[3].grid[0]) == 0, "the same with one thread and with many");
+	const std::size_t before = fingerprint(scene, o);
+	scene.lamps[1].size = 0.2f;
+	check(before != fingerprint(scene, o), "a lamp is part of the fingerprint");
+	scene.lamps.resize(5);
+	bool refused = false;
+	try {
+		(void)bake(scene, o);
+	} catch (const std::exception &) {
+		refused = true;
+	}
+	check(refused, "too many lamps are refused");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -640,7 +780,7 @@ int main(int argc, char **argv)
 		const char *name;
 		void (*run)();
 	} cases[]{{"rays", rays_case}, {"turned", turned_case}, {"tree", tree_case}, {"same_light", same_light_case}, {"by_hand", by_hand_case}, {"repeatable", repeatable_case},
-		{"small_things", small_things_case}, {"rounding", rounding_case}};
+		{"small_things", small_things_case}, {"rounding", rounding_case}, {"lamps", lamps_case}, {"lamp_layers", lamp_layers_case}};
 	int ran = 0;
 	for (const auto &c : cases) {
 		if (argc < 2 || std::string(argv[1]) == c.name) {

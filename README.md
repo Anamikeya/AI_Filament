@@ -105,7 +105,7 @@ engine: it needs nothing of the lab (its one tie is `src/bake/vec.h`, the vector
   as placed), 2 m between probes, 128 paths a place and 256 a probe: 554,496 probes in 6.5 minutes on this PC (15 threads),
   of which the fit takes under one. A third of that across, 27 s.
 - The same bytes with one thread and with many. `tests/mesh_tests.cpp`; `mesh_district` prints the times above.
-- **Not done:** colour from textures (a placement has one colour), cut-out textures, glass, lamps and glowing surfaces;
+- **Not done:** colour from textures (a placement has one colour), cut-out textures, glass and glowing surfaces;
   a mesh that is part solid and part sheet counts as a sheet; the lab's own room is still drawn from the box baker.
 
 ### A district, drawn
@@ -243,6 +243,40 @@ Switches for scripted pictures, besides the lab's own (`--technique`, `--compare
 `--no-fit` and `--off-surface <cells>` (the light grid), `--no-ball-shadows`, `--probe-shift <x>,<y>,<z>` (the grid moved by parts of its spacing),
 `--look <x>,<y>,<z>,<x>,<y>,<z>` (the camera: from where, towards where).
 
+## Lamps
+
+A lamp (`bake::Lamp`, a point that shines all round or in a cone, with Filament's own fall-off) gets a layer of its own in the
+bake, for 1 candela of white. Light adds up, so it can then be switched, dimmed and coloured without baking again:
+`bake::light_layers` keeps the parts, `LightLayers::mix` adds them up, `MeshView::set_light` fills the same texture anew. Up to
+four lamps a bake. Lamps are for scenes of meshes; a room of boxes is made into one with `scene_of`.
+
+`home_pictures` tries it on a home (`src/home.*`): a living room and, through a doorway, a store room without a window. The light that
+comes straight from a lamp can be had in two ways: **baked**, all of it from the grid, or **live**, drawn by Filament with shadow maps,
+and only what bounces from the grid.
+
+| Path traced | Baked | Live, two bulbs with shadow maps |
+|---|---|---|
+| ![](docs/home-evening-reference.jpg) | ![](docs/home-evening-baked.jpg) | ![](docs/home-evening-live.jpg) |
+
+RMS error in display values, living room / store room (480 x 270, 2026-12-27). It is taken against two path-traced pictures
+whose noise differs, so that most of the noise is not in it; the other tables here have theirs in them. 0.25 m between probes
+(1.4 MB as pixels read it):
+
+| Light | Baked | Live |
+|---|---|---|
+| Day, no lamp | 0.010 / 0.008 | |
+| Ceiling lamp | 0.022 / 0.009 | 0.013 / 0.009 |
+| Table lamp | 0.005 / 0.005 | 0.006 / 0.005 |
+| Evening, both and a little sky | 0.022 / 0.009 | 0.013 / 0.009 |
+
+- **The distance between probes** matters more than for the sun, whose direct light is never in the grid. The ceiling lamp baked, living
+  room: 0.043 at 0.5 m, 0.031 at 0.33 m, 0.022 at 0.25 m. Live: 0.022, 0.015, 0.013. (Rough pictures, but for the last.)
+- **A lamp's fit has weights of its own.** With the sun's, which make dark places count for more, the store room's
+  darkness behind the 15 cm wall pulled the lit wall dark at its ends: 0.100 baked and 0.053 live at 0.5 m, in place of 0.043 and 0.021.
+- Baked shadows are as blurred as the grid: the table's is a soft patch. Things that move need their own soft shadows.
+- A bake without lamps is the same, byte for byte, as before there were any.
+- Checked by hand: in a shut grey box that throws back half, what bounces adds up to as much light as the lamp gives, within 3%.
+
 ## On a phone
 
 `phone/` is an Android app (arm64, OpenGL ES, Android 10 or later, no permissions asked) that draws the same room from one
@@ -264,7 +298,7 @@ triangles, not 528, and a shadow map as above, 30 m far. One way's scene is load
 less a short one's, so that starting and stopping are not in it. Besides the time a frame takes, it gives the processor time
 of the calling thread and of all threads.
 
-It needs the Windows build first (its tools, `cook_room` and `cook_district`), and an Android SDK with NDK 29.0.14033849, CMake 3.31.5,
+It needs the Windows build first (its tools, `cook_room`, `cook_district` and `cook_home`), and an Android SDK with NDK 29.0.14033849, CMake 3.31.5,
 platform 36, and a JDK or Android Studio.
 
 ```
@@ -272,6 +306,7 @@ cmd /c "tools\android.cmd cmake -G Ninja -B build-android -DCMAKE_BUILD_TYPE=Rel
 cmd /c "tools\android.cmd cmake --build build-android"
 powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>
 powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>-district -District
+powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>-home -House
 powershell -File tools\measure_phone.ps1 -Out docs\phone\<name>-heat -HeatMinutes 20
 ```
 
@@ -316,14 +351,35 @@ The 90 m district, 1810 things, at 60% size with shadows (street / above):
 **Twenty minutes** of the district's street on the screen (small things from the table, 60% size, shadows, on the charger) did not
 slow the phone down: 59.9 frames a second in every half minute, 99 in 100 frames within 23 ms, the longest 36 ms. The scene
 alone, timed off screen every half minute, took 8.19 ms in the first five minutes and 8.21 in the last five. The battery
-went from 31 to 35 degrees and stayed there from the ninth minute; the skin, as the phone calls it, from 36 to 41, still
+went from 31 to 35 degrees and stayed there from about the seventh minute; the skin, as the phone calls it, from 36 to 41, still
 creeping up at the end (it slows down at 50); Android reported no slowing down at any time. The picture stood still and left the card idle about
 half the time: a game that fills the 16.7 ms will be warmer.
 
-The times above, but for those of the screen, are without FXAA, tone mapping and scaling up to the screen.
+**The home, and whole frames** (27 December 2026, 0.25 m between probes, the middle of 8 rounds; living room / store room, 60% size). "Whole" is with
+FXAA, tone mapping and scaling up to 1640 x 720:
+
+| Light | Scene alone, ms | Whole, ms |
+|---|---|---|
+| Day: sun with its shadow map | 6.3 / 5.6 | 9.4 / 8.4 |
+| Evening, both lamps baked | 3.9 / 4.0 | 7.1 / 6.9 |
+| One lamp live as a cone, one shadow map (512) | 14.3 / 14.7 | 12.0 / 11.3 |
+| One lamp live as a bulb, six shadow maps | 17.5 / 18.1 | 14.9 / 13.9 |
+| Both lamps live as bulbs | 24.7 / 24.9 | 21.3 / 19.4 |
+
+- The last steps of a frame cost about 3 ms, which no figure above this table has in it.
+- A baked lamp costs nothing more to draw. A live one costs 4 to 5 ms as a cone and 7 to 8 as a bulb.
+- With live lamps the scene alone takes longer than the whole frame. The whole frames do have the lamps in them (the app checks), so
+  it is the odd one; why is not known. The two draw to targets of another kind.
+- Half a metre between probes in place of a quarter draws no faster (within 0.1 ms with baked lamps).
+- Switching a lamp takes 13 ms of the processor's time at 0.25 m, 26 at the worst, and 2.5 at 0.5 m. On the screen, a lamp switched every half
+  second, the longest of the three frames after a switch was 22 ms, no longer than the others' longest (23).
+- The phone's pictures are within 0.0011 of this PC's.
+
+The times above that table, but for those of the screen, are without FXAA, tone mapping and scaling up to the screen.
 
 Not measured: heat with the card fully busy, battery use, a level larger than 90 m, moving things in the district, other phones.
-Records: `docs/phone/redmi-a4-room`, `docs/phone/redmi-a4-district`, `docs/phone/redmi-a4-heat`.
+Records: `docs/phone/redmi-a4-room`, `docs/phone/redmi-a4-district`, `docs/phone/redmi-a4-heat`, `docs/phone/redmi-a4-home`,
+`docs/phone/redmi-a4-home-half-metre`.
 
 ## Code
 
@@ -336,6 +392,7 @@ Records: `docs/phone/redmi-a4-room`, `docs/phone/redmi-a4-district`, `docs/phone
 | `src/mesh_view.*`, `src/scene_reference.*`, `src/district.*`, `src/district_pictures.cpp`, `src/district_cost.cpp` | Triangle meshes drawn by Filament off screen, the same view path traced, the made-up district, the program that compares them, and the one that times their frames |
 | `src/cooked_room.*`, `src/cook_room.cpp` | The room with its baked light as one file, and the program that writes it |
 | `src/cooked_district.*`, `src/cook_district.cpp`, `src/district_run.*` | The same for the district: its light as one file, the program that writes it, and its measuring on the phone |
+| `src/home.*`, `src/home_pictures.cpp`, `src/cooked_home.*`, `src/cook_home.cpp`, `src/home_run.*` | The home with its lamps, its pictures held against path-traced ones, its light as one file, and its measuring on the phone |
 | `src/room_view.*`, `src/phone_run.*` | The cooked room drawn by Filament alone, and the measuring: shared by the phone's app and `phone_rehearsal` |
 | `phone/`, `tools/measure_phone.ps1` | The phone's app, and the script that runs it and brings back the results |
 | `materials/`, `shaders/` | Filament materials; the lab's shaders, `reference.comp` among them |

@@ -1,7 +1,9 @@
 // A picture the phone took, as the lab would show it: show_picture <picture.rgba32f> <width> <height> <room file> <out.png>
-// or, of the district, with its file for the room's and the name of the eye (district.h) after the rest.
+// or, of the district, with its file for the room's and the name of the eye (district.h) after the rest; or of the home's
+// evening, with the word home for the file and the name of its eye (home.h).
 // Puts the room's sky behind it, then the lab's exposure, tone curve and gamma (rimgui_tonemap.frag).
 #include "cooked_district.h"
+#include "home.h"
 #include "cooked_room.h"
 #include "picture.h"
 
@@ -34,7 +36,21 @@ int main(int argc, char **argv)
 		aif::Eye eye;
 		aif::bake::Sky sky;
 		float sky_strength = 1, exposure = 1;
-		if (argc == 7) {
+		if (argc == 7 && std::strcmp(argv[4], "home") == 0) {
+			bool found = false;
+			for (const aif::HomeEye &e : aif::home_eyes()) {
+				if (std::strcmp(e.name, argv[6]) == 0) {
+					eye = e.eye;
+					found = true;
+				}
+			}
+			if (!found) {
+				std::printf("the home has no eye %s\n", argv[6]);
+				return 2;
+			}
+			sky_strength = 0.12f;
+			exposure = aif::home_exposure;
+		} else if (argc == 7) {
 			const aif::CookedDistrict district = aif::district_from_bytes(room_bytes.data(), room_bytes.size());
 			bool found = false;
 			for (const aif::DistrictEye &e : aif::district_eyes(district.side)) {

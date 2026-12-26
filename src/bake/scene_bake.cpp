@@ -196,6 +196,20 @@ std::vector<Place> places_on(const Scene &scene, float across, const std::vector
 
 } // namespace
 
+float falls_on(const Lamp &lamp, vec3 point)
+{
+	const vec3 to = lamp.at - point;
+	const float square = dot(to, to), part = square / (lamp.reach * lamp.reach), smooth = std::max(1 - part * part, 0.0f);
+	float falls = smooth * smooth / std::max(square, 1e-4f);
+	if (lamp.outer > 0) {
+		constexpr float least = 0.5f * pi / 180;
+		const float outer = std::clamp(lamp.outer, least, pi / 2), end = std::cos(outer), begin = std::cos(std::min(std::max(lamp.inner, least), outer));
+		const float in = std::clamp((dot(lamp.axis, normalize(to)) * -1 - end) / std::max(begin - end, 1.0f / 1024), 0.0f, 1.0f);
+		falls *= in * in;
+	}
+	return falls;
+}
+
 std::size_t fingerprint(const Scene &scene, const Options &options)
 {
 	std::uint64_t h = 1469598103934665603ull;
@@ -227,6 +241,9 @@ std::size_t fingerprint(const Scene &scene, const Options &options)
 	rest.sun_arc = scene.sun_arc;
 	rest.sky = scene.sky;
 	mix(fingerprint(rest, options));
+	for (const Lamp &lamp : scene.lamps) {
+		mix(lamp.at), mix(lamp.reach), mix(lamp.axis), mix(lamp.inner), mix(lamp.outer), mix(lamp.size), mix(lamp.direct);
+	}
 	return std::size_t(h);
 }
 
@@ -236,6 +253,9 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 	const int threads = options.threads > 0 ? options.threads : std::max(1, int(std::thread::hardware_concurrency()) - 1);
 	Baked out;
 	out.fingerprint = fingerprint(scene, options);
+	if (scene.lamps.size() > std::size_t(max_lamps)) {
+		throw std::runtime_error("the scene has more lamps than can be baked");
+	}
 	const Tracer world(scene);
 	std::atomic<std::uint64_t> all_rays{0};
 
@@ -251,16 +271,19 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 	}
 	const float arc = scene.sun_arc >= 0 ? scene.sun_arc : sun_azimuth(scene.sun_direction);
 	const Suns suns = sun_places(arc, scene.sun_direction, options, out);
-	const std::size_t steps = suns.size();
+	const std::vector<Lamp> &lamps = scene.lamps;
+	const std::size_t steps = suns.size(), layers = 1 + steps + lamps.size(); // The sky, the sun's places, the lamps.
+	const auto layer_of = [steps](const Light &l, std::size_t layer) { return layer == 0 ? l.sky : layer <= steps ? l.sun[layer - 1] : l.lamps[layer - 1 - steps]; };
 
 	const std::vector<char> own = own_light(scene, options.object_size * grid.spacing);
 	const std::vector<Place> places = places_on(scene, 4 / grid.spacing, own);
 	// Each place holds a colour a layer: 2 GB of them is where this stops.
-	if (places.size() * (steps + 1) > 170'000'000) {
+	if (places.size() * layers > 170'000'000) {
 		throw std::runtime_error("the scene has too many places to light: use a larger probe spacing, fewer sun heights, or a smaller object_size where small things are many");
 	}
 	std::vector<vec3> sky(places.size());
 	std::vector<std::vector<vec3>> sun(steps, std::vector<vec3>(places.size()));
+	std::vector<std::vector<vec3>> by_lamp(lamps.size(), std::vector<vec3>(places.size()));
 	std::vector<char> lit(places.size(), 0);
 
 	const int total = int(places.size() + grid.probes.size());
@@ -280,24 +303,29 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 		const vec3 from = place.at + place.normal * surface_offset;
 		Random random(std::uint64_t(i), 1);
 		std::uint64_t rays = 0;
-		double sum[3 + 3 * max_sun_steps]{};
+		double sum[3 * (1 + max_sun_steps + max_lamps)]{};
 		int backs = 0;
 		const int side = place.object < 0 ? place_side : object_side;
 		for (int s = 0; s < side * side; ++s) {
 			const float r1 = (float(s % side) + random.unit()) / float(side), r2 = (float(s / side) + random.unit()) / float(side);
 			bool back = false;
-			const Light l = incoming(world, suns, from, cosine_direction(place.normal, r1, r2), options.bounces, random, rays, &back);
+			Light l = incoming(world, suns, from, cosine_direction(place.normal, r1, r2), options.bounces, random, rays, &back, lamps);
 			backs += back;
-			for (std::size_t layer = 0; layer <= steps; ++layer) {
-				const vec3 light = layer == 0 ? l.sky : l.sun[layer - 1];
+			for (std::size_t lamp = 0; lamp < lamps.size(); ++lamp) {
+				if (lamps[lamp].direct) {
+					l.lamps[lamp] += vec3{1, 1, 1} * (straight_from(world, lamps[lamp], from, place.normal, random, rays) / pi);
+				}
+			}
+			for (std::size_t layer = 0; layer < layers; ++layer) {
+				const vec3 light = layer_of(l, layer);
 				sum[layer * 3] += double(light.x), sum[layer * 3 + 1] += double(light.y), sum[layer * 3 + 2] += double(light.z);
 			}
 		}
 		// A place that mostly sees the backs of things is under or inside something: it has no light of its own.
 		if (backs * 2 <= side * side) {
 			const double k = 1.0 / (side * side);
-			for (std::size_t layer = 0; layer <= steps; ++layer) {
-				(layer == 0 ? sky : sun[layer - 1])[std::size_t(i)] = {float(sum[layer * 3] * k), float(sum[layer * 3 + 1] * k), float(sum[layer * 3 + 2] * k)};
+			for (std::size_t layer = 0; layer < layers; ++layer) {
+				(layer == 0 ? sky : layer <= steps ? sun[layer - 1] : by_lamp[layer - 1 - steps])[std::size_t(i)] = {float(sum[layer * 3] * k), float(sum[layer * 3 + 1] * k), float(sum[layer * 3 + 2] * k)};
 			}
 			lit[std::size_t(i)] = 1;
 		}
@@ -309,6 +337,10 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 
 	if (steps > 1) {
 		grid.sun_steps.assign(steps, std::vector<Harmonics>(grid.probes.size()));
+	}
+	out.lamps.resize(lamps.size());
+	for (LampLight &lamp : out.lamps) {
+		lamp.probes.resize(grid.probes.size());
 	}
 	const int probe_side = square_root(options.probe_samples);
 	const bool probes_done = parallel(int(grid.probes.size()), threads, cancel, [&](int i) {
@@ -324,7 +356,7 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 			const float r = std::sqrt(std::max(0.0f, 1 - z * z));
 			const vec3 d{r * std::cos(a), z, r * std::sin(a)};
 			bool back = false;
-			const Light l = incoming(world, suns, from, d, options.bounces, random, rays, &back);
+			const Light l = incoming(world, suns, from, d, options.bounces, random, rays, &back, lamps);
 			backs += back;
 			float p[9];
 			polynomial(d, p);
@@ -334,6 +366,19 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 				for (std::size_t s2 = 0; s2 < steps; ++s2) {
 					probe_sun[s2][k] += l.sun[s2] * w;
 				}
+				for (std::size_t lamp = 0; lamp < lamps.size(); ++lamp) {
+					out.lamps[lamp].probes[std::size_t(i)][k] += l.lamps[lamp] * w;
+				}
+			}
+			for (std::size_t lamp = 0; lamp < lamps.size(); ++lamp) {
+				if (lamps[lamp].direct) { // All of it from one direction.
+					const vec3 towards = normalize(lamps[lamp].at - from);
+					const float falls = straight_from(world, lamps[lamp], from, towards, random, rays) / float(probe_side * probe_side);
+					polynomial(towards, p);
+					for (std::size_t k = 0; k < 9; ++k) {
+						out.lamps[lamp].probes[std::size_t(i)][k] += vec3{1, 1, 1} * (falls * p[k] * to_irradiance[k]);
+					}
+				}
 			}
 		}
 		// A probe inside something sees backs all round; one behind a single sheet sees them on one side at most.
@@ -341,6 +386,9 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 		if (!probe.valid) {
 			probe.sky = {};
 			probe_sun = {};
+			for (LampLight &lamp : out.lamps) {
+				lamp.probes[std::size_t(i)] = {};
+			}
 		}
 		if (steps == 1) {
 			probe.sun = probe_sun[0];
@@ -356,6 +404,9 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 			out.objects.assign(scene.placements.size(), {});
 			if (steps > 1) {
 				out.object_sun_steps.assign(steps, std::vector<Harmonics>(out.objects.size()));
+			}
+			for (LampLight &lamp : out.lamps) {
+				lamp.objects.resize(scene.placements.size());
 			}
 			std::vector<vec3> light;
 			for (std::size_t from = 0; from < places.size();) {
@@ -380,6 +431,9 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 					// One with no place in the open, buried but for a tip, is left to the grid.
 					out.objects[object].valid = std::find(lit.begin() + std::ptrdiff_t(from), lit.begin() + std::ptrdiff_t(to), char(1)) != lit.begin() + std::ptrdiff_t(to);
 					out.objects[object].sky = solve(sky);
+					for (std::size_t lamp = 0; lamp < lamps.size(); ++lamp) {
+						out.lamps[lamp].objects[object] = solve(by_lamp[lamp]);
+					}
 					if (steps == 1) {
 						out.objects[object].sun = solve(sun[0]);
 					} else {
@@ -438,6 +492,27 @@ Baked bake(const Scene &scene, const Options &options, const std::atomic<bool> *
 			set_sun(out, scene.sun_direction);
 			out.finished = whole;
 		}
+		// Each lamp's fit in the sun's place, with no sky. A lamp lights one room brightly and leaves the one behind a thin wall
+		// dark; with the sun's weights that darkness counted for so much that the lit wall went dark at its ends. Tried on the
+		// home (home.h): the error of its pictures falls with this number and hardly any more from 10 on.
+		constexpr double lamp_dark = 10;
+		const std::vector<Probe> as_seen = grid.probes, as_fitted = grid.fitted;
+		for (std::size_t lamp = 0; lamp < lamps.size() && out.finished; ++lamp) {
+			std::vector<SurfaceLight> light = surfaces(by_lamp[lamp]);
+			for (SurfaceLight &s : light) {
+				s.sky = {};
+			}
+			for (std::size_t i = 0; i < grid.probes.size(); ++i) {
+				grid.probes[i].sky = {};
+				grid.probes[i].sun = out.lamps[lamp].probes[i];
+			}
+			out.finished = make_pixel_grid(light, options, grid, threads, cancel, true, lamp_dark);
+			for (const Probe &p : grid.fitted) {
+				out.lamps[lamp].fitted.push_back(p.sun);
+			}
+		}
+		grid.probes = as_seen;
+		grid.fitted = as_fitted;
 	}
 	out.rays = all_rays;
 	out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

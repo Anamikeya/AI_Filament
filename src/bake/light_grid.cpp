@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace aif::bake {
 
@@ -92,7 +93,7 @@ struct Sample {
 
 class Fit {
 public:
-	Fit(ProbeGrid &grid, float part, float rounding, int threads, const std::vector<SurfaceLight> &surfaces)
+	Fit(ProbeGrid &grid, float part, float rounding, double dark, int threads, const std::vector<SurfaceLight> &surfaces)
 		: grid_(grid), part_(part), rounding_(rounding), threads_(threads), filled_(grid.fitted)
 	{
 		for (int i = 0; i < 8; ++i) {
@@ -110,13 +111,13 @@ public:
 		}
 		// Errors count by how large they are beside all the light there, as eyes and tone mapping have it, for a sun about as
 		// strong as it is on a clear day.
-		// Below a third of the mean, darkness counts as all the same: weighing it more makes the bright side of a wall pay for
-		// its dark side, and the solving slow.
+		// Below `dark` times the mean, darkness counts as all the same: weighing it more makes the bright side of a wall pay
+		// for its dark side, and the solving slow.
 		double sum = 0;
 		for (const Sample &s : samples) {
 			sum += double(total(s.light[0], s.light[1]));
 		}
-		floor_ = float(0.3 * sum / double(std::max(samples.size(), std::size_t(1)))) + 1e-6f;
+		floor_ = float(dark * sum / double(std::max(samples.size(), std::size_t(1)))) + 1e-6f;
 		for (Sample &s : samples) {
 			const float w = relative(s.light[0], s.light[1]);
 			s.weight[0] *= w;
@@ -285,13 +286,13 @@ private:
 
 } // namespace
 
-bool make_pixel_grid(const std::vector<SurfaceLight> &surfaces, const Options &options, ProbeGrid &grid, int threads, const std::atomic<bool> *cancel, bool sun_only)
+bool make_pixel_grid(const std::vector<SurfaceLight> &surfaces, const Options &options, ProbeGrid &grid, int threads, const std::atomic<bool> *cancel, bool sun_only, double dark)
 {
 	grid.off_surface = std::max(options.grid_off_surface, 0.0f) * grid.spacing;
 	grid.fitted = grid.probes;
 	fill_invalid(grid, grid.fitted);
 	if (options.grid_fit && std::min({grid.nx, grid.ny, grid.nz}) >= 2) {
-		Fit fit(grid, std::max(options.grid_hold, 0.0f), std::max(options.grid_rounding, 0.0f), threads, surfaces);
+		Fit fit(grid, std::max(options.grid_hold, 0.0f), std::max(options.grid_rounding, 0.0f), dark, threads, surfaces);
 		if (!sun_only) {
 			fit.solve(0, cancel);
 		}
@@ -339,6 +340,73 @@ LightGrid light_grid(const ProbeGrid &grid, vec3 sun, float sky_strength)
 		}
 	}
 	return out;
+}
+
+LightLayers light_layers(const Baked &baked)
+{
+	if (!baked.finished) {
+		throw std::runtime_error("a bake that was cancelled has no light to draw with");
+	}
+	LightLayers out;
+	const ProbeGrid &grid = baked.probes;
+	out.shape = light_grid(grid, {}, 0);
+	const std::size_t count = grid.fitted.size();
+	for (std::size_t i = 0; i < baked.objects.size(); ++i) {
+		if (baked.objects[i].valid) {
+			out.own.push_back(std::uint32_t(i));
+		}
+	}
+	const auto add = [&](const auto &probe, const auto &object) {
+		LightLayers::Layer layer;
+		layer.grid.resize(count * 3);
+		for (std::size_t i = 0; i < count; ++i) {
+			const int x = int(i % std::size_t(grid.nx)), y = int(i / std::size_t(grid.nx) % std::size_t(grid.ny)), z = int(i / std::size_t(grid.nx) / std::size_t(grid.ny));
+			const Harmonics &from = probe(i);
+			for (std::size_t c = 0; c < coefficients; ++c) {
+				layer.grid[out.shape.texel(x, y, z, 0)][c] = from[c].x, layer.grid[out.shape.texel(x, y, z, 1)][c] = from[c].y, layer.grid[out.shape.texel(x, y, z, 2)][c] = from[c].z;
+			}
+		}
+		for (const std::uint32_t i : out.own) {
+			layer.objects.push_back(object(i));
+		}
+		out.layers.push_back(std::move(layer));
+	};
+	add([&](std::size_t i) -> const Harmonics & { return grid.fitted[i].sky; }, [&](std::size_t i) -> const Harmonics & { return baked.objects[i].sky; });
+	add([&](std::size_t i) -> const Harmonics & { return grid.fitted[i].sun; }, [&](std::size_t i) -> const Harmonics & { return baked.objects[i].sun; });
+	for (const LampLight &lamp : baked.lamps) {
+		add([&](std::size_t i) -> const Harmonics & { return lamp.fitted[i]; }, [&](std::size_t i) -> const Harmonics & { return lamp.objects[i]; });
+	}
+	out.shape.light.clear();
+	return out;
+}
+
+void LightLayers::mix(const std::vector<vec3> &strengths, LightGrid &grid, std::vector<Harmonics> &objects) const
+{
+	std::vector<std::array<float, 4>> kept = std::move(grid.light); // Its memory is used again.
+	grid = shape;
+	grid.light = std::move(kept);
+	const std::size_t row = std::size_t(shape.nx) * std::size_t(shape.ny); // Of one colour's slab, in every slice.
+	grid.light.assign(row * 3 * std::size_t(shape.nz), {});
+	objects.assign(own.size(), {});
+	for (std::size_t l = 0; l < std::min(layers.size(), strengths.size()); ++l) {
+		const Layer &layer = layers[l];
+		const vec3 strength = strengths[l];
+		const float by_colour[3]{strength.x, strength.y, strength.z};
+		if (by_colour[0] == 0 && by_colour[1] == 0 && by_colour[2] == 0) {
+			continue;
+		}
+		for (std::size_t i = 0; i < grid.light.size(); ++i) {
+			const float s = by_colour[i / row % 3];
+			for (std::size_t c = 0; c < 4; ++c) {
+				grid.light[i][c] += layer.grid[i][c] * s;
+			}
+		}
+		for (std::size_t i = 0; i < objects.size(); ++i) {
+			for (std::size_t k = 0; k < 9; ++k) {
+				objects[i][k] += layer.objects[i][k] * strength;
+			}
+		}
+	}
 }
 
 vec3 look_up(const LightGrid &grid, vec3 point, vec3 normal)

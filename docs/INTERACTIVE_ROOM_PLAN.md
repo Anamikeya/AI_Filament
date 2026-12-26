@@ -1,6 +1,6 @@
 # Plan: a small room where everything can be used
 
-Status: a proposal, 26 December 2026. Nothing below is built until it is approved, but for the heat test (slice 0), which is done.
+Status: approved 27 December 2026, with the three decisions as proposed. Slices 0 and 1 are done; what they found is under "Found".
 
 ## Why
 
@@ -11,7 +11,7 @@ what works here goes on to the engine.
 
 ## The room
 
-Two rooms joined by a door, about 6 x 8 m of floor (some 500 square feet), 0.5 m between probes, built like the test room:
+Two rooms joined by a door, about 6 x 8 m of floor (some 500 square feet), 0.25 m between probes (0.5 was planned; see "Found"), built like the test room:
 
 - a window with sun, as now, and a **ceiling lamp and a table lamp**, each with its switch;
 - a **door** between the rooms, on a hinge; the back room gets nearly all its light through it;
@@ -57,7 +57,7 @@ Each is a commit in the lab with its tests; none is pushed or carried to the eng
 | # | Slice | Done when |
 |---|---|---|
 | 0 | **Heat test:** the 90 m district on the phone's screen for 20 minutes | done: 59.9 frames a second to the end, no slowing down (README, "On a phone") |
-| 1 | **Lamps in the baker:** a layer a lamp, for boxes and meshes; lamps in the path-traced reference too, with the same fall-off as Filament's; the fit weighed for a lamp's own light, not the sun's; the two ways of direct light, **timed on the phone** | a case worked out by hand is met; both lamps on is the sum of each alone; pictures by lamp light only are within 0.03 of the reference (the sun's are at 0.024) |
+| 1 | **Lamps in the baker:** a layer a lamp, for boxes and meshes; lamps in the path-traced reference too, with the same fall-off as Filament's; the fit weighed for a lamp's own light, not the sun's; the two ways of direct light, **timed on the phone** | a case worked out by hand is met; both lamps on is the sum of each alone; pictures by lamp light only are within 0.03 of the reference (the sun's are at 0.024). **Done:** 0.022 baked, 0.013 live |
 | 2 | **The door:** a grid a room, two states, mixed; layers packed | shut and open are within 0.03; the error at a quarter, half and three quarters open is written down; behind the shut door the floor is as dark as the reference's, within 0.02 |
 | 3 | **Loose things:** 200 and 500, lit from the probes through the table, with the grid of soft shadows, **timed on the phone** | things' light is within 0.04 of the reference (the balls in the district are at 0.033); a box standing on the floor has no gap in its shadow and none on itself; the pictures of 8 balls are as now |
 | 4 | **It can be used:** physics, door, drawers, switches, the breaking crate; taps on the phone | a recorded run of taps gives the same end state twice on the PC; every kind of use works on the phone |
@@ -66,13 +66,29 @@ Each is a commit in the lab with its tests; none is pushed or carried to the eng
 
 Slices 1 to 3 need no physics. After slice 3 the pictures show whether the look is worth going on for.
 
+## Found
+
+**Slice 1, lamps** (README, "Lamps" and "On a phone"). Numbers are whole frames on the phone, at 60% size.
+
+- **Lamps are baked, direct light and all.** A frame by lamp light takes 7.1 ms, and the pictures are within 0.022. That needs 0.25 m between probes:
+  at 0.5 m they are at 0.043. The finer grid costs nothing to draw.
+- A live lamp with shadows adds 4 to 5 ms as a cone and 7 to 8 as a bulb; two bulbs miss 60 frames a second by themselves (21 ms). One cone is what there may be room for,
+  at night, for something like a torch.
+- Expected the other way round: the ceiling lamp, not the table's, is the one that suffers from being baked.
+- **What it asks of the next slices.** A layer of the home is now 1.4 MB as pixels read it and 2.9 as `LightLayers` keeps it (whole
+  floats): 16 layers are 46 MB, or 23 in half floats, so slice 2's packing is needed. Switching takes 13 ms of the processor, 26 at the worst;
+  it held on the screen with nothing else to do, but beside physics it must be made cheaper or spread over threads. And a baked lamp's shadow is
+  blurred, so slice 3's soft shadows carry more of the look.
+- **The goal for a frame, set anew: 14 ms stays,** now for the whole frame. The dearest view so far, the living room by day, takes 9.4, which leaves 4.6 for 200 things and
+  their shadows.
+
 ## What it must reach on the Redmi A4 5G
 
 At 60% size with the sun's shadows, 200 things, ten of them moving:
 
 | | Goal |
 |---|---|
-| A frame, everything in it | 14 ms or less, of the 16.7 there are at 60 a second. The present room with the grid takes 8.2 **without** smoothing edges and scaling up to the screen, which have not been timed: slice 1 times them first, and this goal is then set anew |
+| A frame, everything in it | 14 ms or less, of the 16.7 there are at 60 a second. The home without loose things takes 9.4 by day, 7.1 by lamp light |
 | Physics, a step | 2 ms or less |
 | Switching a lamp | seen in the next frame, and no frame longer than 33 ms |
 | The door swinging, 200 things there | no frame longer than 33 ms |

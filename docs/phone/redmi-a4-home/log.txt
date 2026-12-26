@@ -1,0 +1,30 @@
+HOME 32 things, 0 with a light of their own; 6 layers of 61 x 15 x 65 points
+START 1640 x 720, 8 rounds
+CHECK day: twice the frames take 1.98 times as long (2 is right)
+CHECK evening_all_baked: twice the frames take 1.99 times as long (2 is right)
+CHECK evening_all_baked: twice the frames take 2.00 times as long (2 is right)
+CHECK whole frames: 0.648 bright with two live bulbs, 0.526 with only what bounces of their light
+RESULT living day scene only, 984x432: 6.25 ms a frame (middle half 6.18 to 6.30); calling thread 0.77
+RESULT living day whole frame, drawn at 60% for 1640x720: 9.38 ms a frame (middle half 9.34 to 9.40); calling thread 0.95
+RESULT store day scene only, 984x432: 5.55 ms a frame (middle half 5.51 to 5.57); calling thread 0.74
+RESULT store day whole frame, drawn at 60% for 1640x720: 8.41 ms a frame (middle half 8.28 to 8.45); calling thread 0.87
+RESULT living evening_all_baked scene only, 984x432: 3.89 ms a frame (middle half 3.87 to 3.90); calling thread 0.50
+RESULT living evening_all_baked whole frame, drawn at 60% for 1640x720: 7.08 ms a frame (middle half 7.01 to 7.10); calling thread 0.63
+RESULT store evening_all_baked scene only, 984x432: 3.99 ms a frame (middle half 3.98 to 4.04); calling thread 0.50
+RESULT store evening_all_baked whole frame, drawn at 60% for 1640x720: 6.89 ms a frame (middle half 6.87 to 6.89); calling thread 0.63
+RESULT living evening_one_live_cone scene only, 984x432: 14.28 ms a frame (middle half 13.98 to 14.29); calling thread 1.18
+RESULT living evening_one_live_cone whole frame, drawn at 60% for 1640x720: 11.98 ms a frame (middle half 11.85 to 12.18); calling thread 0.93
+RESULT store evening_one_live_cone scene only, 984x432: 14.71 ms a frame (middle half 14.60 to 14.85); calling thread 1.01
+RESULT store evening_one_live_cone whole frame, drawn at 60% for 1640x720: 11.26 ms a frame (middle half 11.04 to 11.43); calling thread 1.12
+RESULT living evening_one_live_bulb scene only, 984x432: 17.49 ms a frame (middle half 17.42 to 17.58); calling thread 1.16
+RESULT living evening_one_live_bulb whole frame, drawn at 60% for 1640x720: 14.88 ms a frame (middle half 14.58 to 14.91); calling thread 1.25
+RESULT store evening_one_live_bulb scene only, 984x432: 18.08 ms a frame (middle half 18.01 to 18.34); calling thread 1.27
+RESULT store evening_one_live_bulb whole frame, drawn at 60% for 1640x720: 13.85 ms a frame (middle half 13.85 to 14.01); calling thread 1.31
+RESULT living evening_two_live_bulbs scene only, 984x432: 24.73 ms a frame (middle half 24.44 to 24.77); calling thread 1.21
+RESULT living evening_two_live_bulbs whole frame, drawn at 60% for 1640x720: 21.28 ms a frame (middle half 21.14 to 21.31); calling thread 1.42
+RESULT store evening_two_live_bulbs scene only, 984x432: 24.86 ms a frame (middle half 24.47 to 25.08); calling thread 1.26
+RESULT store evening_two_live_bulbs whole frame, drawn at 60% for 1640x720: 19.41 ms a frame (middle half 19.15 to 19.58); calling thread 1.51
+SWITCH a lamp: 12.72 ms on the calling thread (at most 25.62)
+SCREEN home, all other frames: 1077 frames, middle 16.79 ms, 95 in 100 under 18.95 ms, the longest 22.95 ms
+SCREEN home, the three after a lamp was switched: 120 frames, middle 17.05 ms, 95 in 100 under 19.88 ms, the longest 22.44 ms
+DONE

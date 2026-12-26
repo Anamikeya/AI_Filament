@@ -37,8 +37,10 @@ struct SurfaceLight {
 	vec3 sky, sun;
 };
 // Makes ProbeGrid::fitted from the light on surfaces and the probes' two layers. `sun_only`: the sky's fit is not worked
-// out (and what `fitted` holds of the sky is not to be used). False when cancelled.
-bool make_pixel_grid(const std::vector<SurfaceLight> &, const Options &, ProbeGrid &, int threads, const std::atomic<bool> *cancel, bool sun_only = false);
+// out (and what `fitted` holds of the sky is not to be used). `dark`: light below this many times the mean counts as dark.
+// False when cancelled.
+bool make_pixel_grid(const std::vector<SurfaceLight> &, const Options &, ProbeGrid &, int threads, const std::atomic<bool> *cancel, bool sun_only = false,
+	double dark = 0.3);
 // The same, with the light on the surfaces taken from a room's lightmap. `lit`: which texels hold light of their own.
 // Makes ProbeGrid::fitted from the lightmap's and the probes' two layers. `lit`: which texels hold light of their own.
 // `sun_only`: the sky's fit is not worked out (and what `fitted` holds of the sky is not to be used). False when cancelled.
@@ -46,6 +48,22 @@ bool make_pixel_grid(const Room &, const Options &, const Lightmap &, const std:
 	bool sun_only = false);
 // Both layers added up for one sun and sky.
 LightGrid light_grid(const ProbeGrid &, vec3 sun, float sky_strength);
+// A scene's baked light as parts that add up, to be mixed again whenever a lamp is switched or the sun changes: what a
+// program that draws it needs of a bake. The first is the sky's, the second the sun's (for the sun it is made for now),
+// then each lamp's.
+struct LightLayers {
+	struct Layer {
+		std::vector<std::array<float, 4>> grid; // As LightGrid::light.
+		std::vector<Harmonics> objects;         // Of the things with a light of their own, in the order of `own`.
+	};
+	LightGrid shape;                // Its numbers; no light.
+	std::vector<std::uint32_t> own; // Which placements those things are.
+	std::vector<Layer> layers;
+	// How much there is of each layer, by colour: the sky's strength, the sun's irradiance, a lamp's intensity. A layer without
+	// one is left out. `grid` and `objects` are filled anew.
+	void mix(const std::vector<vec3> &strengths, LightGrid &grid, std::vector<Harmonics> &objects) const;
+};
+LightLayers light_layers(const Baked &);
 // What a pixel at a point on a surface gets, irradiance / pi: materials/grid.mat does the same.
 vec3 look_up(const LightGrid &, vec3 point, vec3 normal);
 

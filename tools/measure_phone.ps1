@@ -1,9 +1,9 @@
 # Installs the app on a phone, runs its measuring, and brings back what it found:
-#   powershell -File tools\measure_phone.ps1 -Out docs\phone\<name> [-Serial <adb serial>] [-Rounds n] [-District]
+#   powershell -File tools\measure_phone.ps1 -Out docs\phone\<name> [-Serial <adb serial>] [-Rounds n] [-District | -House]
 # Needs both builds (README.md). The phone must be unlocked and stay so, with the app in front, until the script ends.
 # -Out gets log.txt, batches.csv, phone.txt (what phone, how warm before and after) and a PNG of each kind of lighting,
 # compared with the path-traced reference. -District: the district is measured in the room's place; its pictures are
-# compared with those that phone_rehearsal takes of it on this PC. No serial: the only phone there is.
+# compared with those that phone_rehearsal takes of it on this PC. -House: the same with the home (src/home.h). No serial: the only phone there is.
 # -HeatMinutes n: in place of all that, the district's street stays on the screen for n minutes (at -Percent of the
 # screen's size), and -Out gets heat.csv (frames, from the app) and warmth.csv (temperatures, battery, slowing down).
 # -NoInstall: the app that is on the phone already is this one.
@@ -12,6 +12,7 @@ param(
 	[string]$Serial = "",
 	[int]$Rounds = 0,
 	[switch]$District,
+	[switch]$House,
 	[switch]$NoInstall,
 	[int]$TimeoutSeconds = 0,
 	[int]$HeatMinutes = 0,
@@ -22,7 +23,7 @@ param(
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot
 # The district's frames take a phone longer.
-if (-not $Rounds) { $Rounds = if ($District) { 8 } else { 30 } }
+if (-not $Rounds) { $Rounds = if ($District) { 8 } elseif ($House) { 20 } else { 30 } }
 if (-not $TimeoutSeconds) { $TimeoutSeconds = if ($HeatMinutes) { $HeatMinutes * 60 + 300 } elseif ($District) { 1800 } else { 900 } }
 $package = "com.aifilament.phone"
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
@@ -30,6 +31,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $bin = Join-Path $repo "$Build\bin"
 $room = Join-Path $repo "$AndroidBuild\assets\test.room"
 $district_file = Join-Path $repo "$AndroidBuild\assets\test.district"
+$home_file = Join-Path $repo "$AndroidBuild\assets\test.home"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 
@@ -59,7 +61,7 @@ $about += "-- before"
 $about += Get-Heat
 Invoke-Adb shell "am force-stop $package" | Out-Null
 Invoke-Adb shell "run-as $package sh -c 'rm -f files/*'" | Out-Null # An earlier run's.
-Invoke-Adb shell "am start -W -n $package/android.app.NativeActivity -e rounds $Rounds$(if ($District) { ' -e scene district' })$(if ($HeatMinutes) { " -e heat $HeatMinutes -e percent $Percent" })" | Out-Host
+Invoke-Adb shell "am start -W -n $package/android.app.NativeActivity -e rounds $Rounds$(if ($District) { ' -e scene district' })$(if ($House) { ' -e scene home' })$(if ($HeatMinutes) { " -e heat $HeatMinutes -e percent $Percent" })" | Out-Host
 # Meanwhile, on the PC. Start-Process, as PowerShell does not wait for a program with windows by itself.
 $scratch = Join-Path $repo "$Build\phone-pictures"
 New-Item -ItemType Directory -Force $scratch | Out-Null
@@ -86,6 +88,9 @@ if ($HeatMinutes) {
 } elseif ($District) {
 	$lab = Start-Process "$bin\phone_rehearsal.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $repo -RedirectStandardOutput "$scratch\lab.log" -ArgumentList (
 		"`"$bin\materials`" `"$district_file`" `"$scratch\district`" --rounds 1 --batch 0.02")
+} elseif ($House) {
+	$lab = Start-Process "$bin\phone_rehearsal.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $repo -RedirectStandardOutput "$scratch\lab.log" -ArgumentList (
+		"`"$bin\materials`" `"$home_file`" `"$scratch\home`" --rounds 1 --batch 0.02")
 } else {
 	Remove-Item "$scratch\reference.png" -ErrorAction SilentlyContinue
 	$lab = Start-Process "$bin\AI_Filament.exe" -PassThru -WindowStyle Hidden -WorkingDirectory $repo -ArgumentList ("--hidden --no-settings " +
@@ -131,6 +136,14 @@ $compared = if ($District) {
 		Invoke-Program "$bin\show_picture.exe" @("$scratch\$eye.rgba32f", "1280", "720", $district_file, "$Out\$eye.png", $eye) | Out-Null
 		Invoke-Program "$bin\show_picture.exe" @("$scratch\district\${eye}_table_1280x720.rgba32f", "1280", "720", $district_file, "$scratch\$eye.png", $eye) | Out-Null
 		"PICTURE $eye against this PC's: " + (Invoke-Program (Join-Path $repo "$Build\tests\compare_images.exe") @("$Out\$eye.png", "$scratch\$eye.png"))
+	}
+} elseif ($House) {
+	foreach ($name in "living_baked", "living_live", "store_baked", "store_live") {
+		$eye = $name.Split("_")[0]
+		Copy-FromPhone "${name}_1280x720.rgba32f" "$scratch\$name.rgba32f"
+		Invoke-Program "$bin\show_picture.exe" @("$scratch\$name.rgba32f", "1280", "720", "home", "$Out\$name.png", $eye) | Out-Null
+		Invoke-Program "$bin\show_picture.exe" @("$scratch\home\${name}_1280x720.rgba32f", "1280", "720", "home", "$scratch\$name.png", $eye) | Out-Null
+		"PICTURE $name against this PC's: " + (Invoke-Program (Join-Path $repo "$Build\tests\compare_images.exe") @("$Out\$name.png", "$scratch\$name.png"))
 	}
 } else {
 	foreach ($look in "engine_light", "one_light", "baked_two_layers", "baked_one_layer", "light_grid") {

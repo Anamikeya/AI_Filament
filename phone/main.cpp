@@ -3,10 +3,11 @@
 //
 // What it finds goes to logcat under the tag AI_Filament and to files in the app's own storage; the file "done" is written
 // last. Extras: adb shell am start -n com.aifilament.phone/android.app.NativeActivity -e rounds 2 (to try it out quickly)
-// -e scene district (the district, src/district_run.h, in the room's place)
+// -e scene district (the district, src/district_run.h, in the room's place), or home (src/home_run.h: a tap switches its lamps)
 // -e heat 20 (nothing is measured first: the district's street stays on the screen for 20 minutes, to see what warmth does)
 // -e percent 100 (with heat: drawn at this part of the screen's size, 60 if not said)
 #include "district_run.h"
+#include "home_run.h"
 #include "phone_run.h"
 
 #include <filament/Engine.h>
@@ -86,11 +87,14 @@ public:
 		if (!rounds.empty()) {
 			options_.rounds = std::clamp(std::atoi(rounds.c_str()), 1, 1000);
 		}
-		in_district_ = extra(app, "scene") == "district";
+		const std::string scene = extra(app, "scene");
+		in_district_ = scene == "district";
+		in_home_ = scene == "home";
 		const std::string heat = extra(app, "heat"), percent = extra(app, "percent");
 		if (!heat.empty()) {
 			heat_minutes_ = std::clamp(std::atoi(heat.c_str()), 1, 120);
 			in_district_ = true;
+			in_home_ = false;
 		}
 		if (!percent.empty()) {
 			scale_ = float(std::clamp(std::atoi(percent.c_str()), 10, 100)) / 100;
@@ -109,6 +113,7 @@ public:
 		run_.reset();
 		view_.reset();
 		district_.reset();
+		home_.reset();
 		if (engine_) {
 			filament::Engine::destroy(&engine_);
 		}
@@ -164,6 +169,12 @@ public:
 	void tap()
 	{
 		if (finished_) {
+			if (in_home_) {
+				if (home_) { // None after a start that failed.
+					home_->switch_lamp(aif::HomeLamp(next_lamp_++ % aif::home_lamps));
+				}
+				return;
+			}
 			if (in_district_) {
 				look_ = (look_ + 1) % aif::DistrictRun::shown_ways;
 				return;
@@ -179,6 +190,19 @@ public:
 			show(heat_way);
 			began_ = shown_since_;
 			warming_ = true;
+		}
+		if (in_home_) {
+			if (measuring_) {
+				measuring_ = home_->step();
+				shown_since_ = last_ = switched_ = Clock::now();
+				return;
+			}
+			const int width = ANativeWindow_getWidth(app_->window), height = ANativeWindow_getHeight(app_->window);
+			const bool drawn = width > 0 && height > 0 && home_->present(screen_, width, height);
+			if (!finished_) {
+				keep_switching(drawn);
+			}
+			return;
 		}
 		if (in_district_) {
 			if (measuring_) {
@@ -239,6 +263,10 @@ private:
 			start_district();
 			return;
 		}
+		if (in_home_) {
+			start_home();
+			return;
+		}
 		const auto from = Clock::now();
 		const auto bytes = asset(app_, "test.room");
 		aif::CookedRoom room = aif::from_bytes(bytes.data(), bytes.size());
@@ -282,6 +310,56 @@ private:
 			return;
 		}
 		measuring_ = true;
+	}
+
+	void start_home()
+	{
+		const auto bytes = asset(app_, "test.home");
+		engine_ = filament::Engine::Builder().backend(filament::Engine::Backend::OPENGL).build();
+		if (!engine_) {
+			throw std::runtime_error("Filament could not start");
+		}
+		home_ = std::make_unique<aif::HomeRun>(
+			*engine_, aif::home_from_bytes(bytes.data(), bytes.size()), [this](const char *name) { return asset(app_, std::string("materials/") + name); }, options_,
+			[this](const std::string &line) { log(line); }, [this](const std::string &name, const void *data, std::size_t size) { save(name, data, size); });
+		log("START " + std::to_string(width_) + " x " + std::to_string(height_) + ", " + std::to_string(options_.rounds) + " rounds");
+		measuring_ = true;
+	}
+
+	// The home on the screen, a lamp switched every half second: whether a switch makes a frame late.
+	void keep_switching(bool drawn)
+	{
+		constexpr double each = 0.5, settle = 1, long_enough = 21;
+		const auto now = Clock::now();
+		const double shown = std::chrono::duration<double>(now - shown_since_).count();
+		if (drawn) {
+			if (shown > settle) {
+				gaps_[after_switch_ > 0].push_back(std::chrono::duration<double, std::milli>(now - last_).count());
+			}
+			after_switch_ -= after_switch_ > 0;
+			last_ = now;
+		}
+		if (shown > settle && std::chrono::duration<double>(now - switched_).count() >= each) {
+			home_->switch_lamp(aif::HomeLamp(next_lamp_++ % aif::home_lamps));
+			switched_ = now;
+			after_switch_ = 3; // The light is made ready in one frame and reaches the card in one of the next.
+		}
+		if (shown < long_enough) {
+			return;
+		}
+		for (const int after : {0, 1}) {
+			std::vector<double> &gaps = gaps_[after];
+			if (gaps.empty()) {
+				throw std::runtime_error("no frames reached the screen");
+			}
+			std::sort(gaps.begin(), gaps.end());
+			char line[256];
+			std::snprintf(line, sizeof line, "SCREEN home, %s: %zu frames, middle %.2f ms, 95 in 100 under %.2f ms, the longest %.2f ms", after ? "the three after a lamp was switched" : "all other frames",
+				gaps.size(), gaps[gaps.size() / 2], gaps[gaps.size() * 95 / 100], gaps.back());
+			log(line);
+		}
+		log(interrupted_ ? "DONE, but interrupted" : "DONE");
+		mark_done(interrupted_ ? "interrupted" : "complete");
 	}
 
 	// Starts the time of a kind of lighting on the screen.
@@ -405,7 +483,9 @@ private:
 	std::unique_ptr<aif::RoomView> view_;
 	std::unique_ptr<aif::PhoneRun> run_;
 	std::unique_ptr<aif::DistrictRun> district_;
-	bool in_district_ = false, measuring_ = false;
+	std::unique_ptr<aif::HomeRun> home_;
+	bool in_district_ = false, in_home_ = false, measuring_ = false;
+	int next_lamp_ = 0, after_switch_ = 0;
 	int width_ = 0, height_ = 0, look_ = 0, steps_ = 0;
 	bool finished_ = false, interrupted_ = false;
 	int turn_ = 0;
@@ -415,7 +495,7 @@ private:
 	bool counting_ = false, warming_ = false;
 	std::string heat_ = "seconds,frames_a_second,gap_middle_ms,gap_95_ms,gap_99_ms,gap_worst_ms,ms_a_frame\n";
 	std::vector<double> gaps_[aif::look_count]; // Between frames, milliseconds.
-	Clock::time_point began_ = Clock::now(), shown_since_ = began_, last_ = began_;
+	Clock::time_point began_ = Clock::now(), shown_since_ = began_, last_ = began_, switched_ = began_;
 };
 
 void on_command(android_app *app, std::int32_t command)
