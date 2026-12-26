@@ -134,31 +134,38 @@ serve both.
 
 **Small things have a light of their own** (`Options::object_size`, in parts of the spacing; off unless asked for,
 `district_pictures` uses 1). A thing smaller than a cell of the grid got blotches from it, some black. Now the light is traced
-at 64 places over each such thing and kept as nine colours (108 bytes) by the way a surface faces (`Baked::objects`); it is
-drawn as what moves is, with no texture read, and the grid is fitted without it. The bounced light alone in the 90 m street
-went from 0.128 to 0.038 (the best ambient light: 0.084), and the bake takes no longer to speak of (33 s, was 31).
+at 64 places over each such thing and kept as nine colours by the way a surface faces (`Baked::objects`), and the grid is
+fitted without it. The bounced light alone in the 90 m street went from 0.128 to 0.038 (the best ambient light: 0.084), and
+the bake takes no longer to speak of (33 s, was 31).
 
-- **What it costs to draw:** no more on the graphics card for the 90 m district, but more on the processor: a material
-  instance a thing, 1,810 where 11 did. That keeps Filament from drawing many things in one call (its automatic
-  instancing). `district_cost` times it (RTX 3080, OpenGL, 7680 x 4320 with 4 samples, so that the card has enough to do; ms
-  a frame, street / from above, medians of 5 rounds; the driver thread's times without instancing swing by up to 0.5):
+- **How they are drawn** (`materials/table.mat`): the nine colours of all such things lie in one texture, 56 bytes a thing, and
+  a thing finds its own by the number of its entity, which Filament hands to the shader for picking. So things of one mesh and
+  colour share a material instance, and Filament draws up to 64 of them in one call (its automatic instancing). It costs seven
+  texel reads a pixel. The number is not in Filament's public list for materials: a later version may rename it, and then
+  matc stops the build. `district_pictures` also draws the things each with a material instance of its own (`probe.mat`, as
+  what moves): the pictures are at most 0.0005 apart.
+- **What it costs to draw:** what the grid costs. `district_cost` times it (RTX 3080, OpenGL, 4 samples a pixel; ms a frame,
+  street / from above). A whole frame is the wall clock's, many drawn in a row: about the slowest of the two threads and the
+  card, which run beside each other.
 
-  | 90 m, 1,810 things | Calling thread | Driver thread | Graphics card |
+  | 90 m, 1,810 things, 7680 x 4320, 3 rounds | Calling thread | Driver thread | Whole frame |
   |---|---|---|---|
-  | All from the grid | 0.90 / 0.86 | 2.34 / 2.52 | 3.22 / 2.82 |
-  | All from the grid, instanced | 0.92 / 0.88 | 0.89 / 0.61 | 3.33 / 2.95 |
-  | Small things by their own light | 1.45 / 1.53 | 1.89 / 1.91 | 3.20 / 2.82 |
-  | The same, instancing on | 1.48 / 1.54 | 1.90 / 1.92 | 3.19 / 2.83 |
+  | All from the grid, instanced | 1.01 / 0.93 | 0.55 / 0.51 | 3.59 / 3.08 |
+  | Small things from the table, instanced | 1.01 / 0.93 | 0.57 / 0.51 | 3.62 / 3.16 |
+  | Small things from the table, not instanced | 0.99 / 0.91 | 1.87 / 1.88 | 3.39 / 3.10 |
+  | A material instance a small thing | 1.58 / 1.73 | 1.96 / 2.02 | 3.44 / 3.04 |
 
-  | 300 m, 20,000 things, 3840 x 2160, 3 rounds | Calling thread | Driver thread |
+  | 300 m, 20,000 things, 3840 x 2160, 2 rounds | Calling thread | Whole frame |
   |---|---|---|
-  | All from the grid | 9.2 / 6.3 | 22.7 / 18.6 |
-  | All from the grid, instanced | 10.9 / 7.7 | 6.1 / 5.1 |
-  | Small things by their own light | 19.8 / 16.0 | 20.2 / 15.3 |
+  | All from the grid, instanced | 11.4 / 7.5 | 13.9 / 9.3 |
+  | Small things from the table, instanced | 11.9 / 7.7 | 13.3 / 9.4 |
+  | Small things from the table, not instanced | 10.3 / 5.8 | 23.1 / 18.8 |
+  | A material instance a small thing | 21.3 / 16.0 | 26.8 / 23.7 |
 
-  At 300 m the card's own time cannot be told from its waiting for the processor. That is too much for a level of that size
-  even on a PC. Filament's batching of parameters (`--batching 1`) makes no difference to speak of. So the nine colours should go into one
-  buffer or texture that the instances of a mesh read by their number; not done. Nothing of this is measured on a phone.
+  At 90 m the whole frame is the card's time, and all ways are within 0.25 ms of each other. At 300 m it is the processor's;
+  the driver thread's own times are left out, as they fell in two groups there (6 and 13 ms for the same picture).
+  What is left, about 11 ms on the calling thread in the street, is Filament going through 20,000 things one by one, whatever
+  lights them: a level of that size needs far things left out or put together. Nothing of this is measured on a phone.
 - **What is still wrong:** the ground between things that stand close gets soft dark smudges where the picture has none.
   A light by direction only does not change along a thing: one half in a doorway's light is lit evenly.
   One that stands half under ground made of an open sheet (not a solid) is lit too dark, as its places below count too.

@@ -1,0 +1,48 @@
+// What stands still and has a baked light of its own (Options::object_size): as probe.mat, but the nine colours of every
+// such thing lie in one texture, so that things of one mesh and colour share a material instance and Filament can draw them
+// in one call. A thing finds its row by the number of its entity, which Filament hands to the shader for picking.
+// object_uniforms_objectId is not in Filament's public list: should a later version rename it, matc fails here.
+material {
+    name : Table,
+    shadingModel : lit,
+    blending : opaque,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float4[8], name : occluders, precision : high },
+        { type : int, name : occluderCount },
+        { type : int, name : firstThing, precision : high },
+        { type : int, name : thingsInRow, precision : high },
+        { type : sampler2d, name : lights, precision : high }
+    ]
+}
+fragment {
+#include "occlusion.glsl"
+    // Seven texels a thing: the first seven colours in rgb, the last two in what is left (MeshView::Impl::make_table).
+    vec3 bakedLight(vec3 n) {
+        highp int thing = (object_uniforms_objectId & 0x1FFFF) - materialParams.firstThing; // Without its generation.
+        highp ivec2 at = ivec2(thing % materialParams.thingsInRow * 7, thing / materialParams.thingsInRow);
+        highp vec4 t0 = texelFetch(materialParams_lights, at, 0);
+        highp vec4 t1 = texelFetch(materialParams_lights, at + ivec2(1, 0), 0);
+        highp vec4 t2 = texelFetch(materialParams_lights, at + ivec2(2, 0), 0);
+        highp vec4 t3 = texelFetch(materialParams_lights, at + ivec2(3, 0), 0);
+        highp vec4 t4 = texelFetch(materialParams_lights, at + ivec2(4, 0), 0);
+        highp vec4 t5 = texelFetch(materialParams_lights, at + ivec2(5, 0), 0);
+        highp vec4 t6 = texelFetch(materialParams_lights, at + ivec2(6, 0), 0);
+        return max(t0.rgb
+            + t1.rgb * n.y
+            + t2.rgb * n.z
+            + t3.rgb * n.x
+            + t4.rgb * (n.y * n.x)
+            + t5.rgb * (n.y * n.z)
+            + t6.rgb * (3.0 * n.z * n.z - 1.0)
+            + vec3(t0.a, t1.a, t2.a) * (n.z * n.x)
+            + vec3(t3.a, t4.a, t5.a) * (n.x * n.x - n.y * n.y), 0.0);
+    }
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = vec4(materialParams.baseColor, 1.0);
+        material.roughness = 1.0;
+        material.reflectance = 0.0;
+        material.emissive = vec4(materialParams.baseColor * bakedLight(getWorldNormalVector()) * ballsLetThrough(getUserWorldPosition(), getWorldNormalVector()), 1.0);
+    }
+}

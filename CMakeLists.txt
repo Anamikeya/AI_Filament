@@ -46,7 +46,7 @@ target_link_libraries(AI_Filament PRIVATE aif_bake rimgui_rt filament)
 set_target_properties(AI_Filament PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 rimgui_add_shaders(AI_Filament shaders)
 rimgui_windows_app(AI_Filament)
-aif_add_materials(AI_Filament materials/baked.mat materials/probe.mat materials/ambient.mat materials/baked_one.mat materials/grid.mat)
+aif_add_materials(AI_Filament materials/baked.mat materials/probe.mat materials/table.mat materials/ambient.mat materials/baked_one.mat materials/grid.mat)
 
 # For the phone (phone/): cook_room bakes the room into one file, phone_rehearsal runs the phone's measuring here, and
 # show_picture makes a PNG of a picture the phone took.

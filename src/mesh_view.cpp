@@ -3,6 +3,7 @@
 #include "district.h"
 
 #include <filament/Camera.h>
+#include <filament/Fence.h>
 #include <filament/IndexBuffer.h>
 #include <filament/IndirectLight.h>
 #include <filament/LightManager.h>
@@ -27,8 +28,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <deque>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -72,8 +75,16 @@ struct MeshView::Impl {
 	filament::Renderer *renderer = nullptr;
 	utils::Entity camera_entity, sun;
 	filament::Camera *camera = nullptr;
-	filament::Material *grid_material = nullptr, *probe_material = nullptr, *ambient_material = nullptr;
+	filament::Material *grid_material = nullptr, *probe_material = nullptr, *table_material = nullptr, *ambient_material = nullptr;
 	filament::Texture *grid_light = nullptr;
+
+	// The lights of the things that have their own, seven texels each, by the number of the thing's entity.
+	struct Table {
+		static constexpr std::uint32_t texels = 7, in_row = 2048 / texels; // 2048: the widest that every phone can.
+		filament::Texture *texture = nullptr;
+		std::uint32_t first = 0, rows = 0;
+	};
+	Table table;
 	filament::IndirectLight *ambient = nullptr;
 	std::array<fm::float3, 9> open_sky{};
 
@@ -88,8 +99,10 @@ struct MeshView::Impl {
 	struct Set {
 		filament::Scene *scene = nullptr;
 		filament::View *view = nullptr;
-		std::vector<utils::Entity> things;
+		std::vector<utils::Entity> things; // Made all at once, so that their numbers mostly follow each other.
+		std::size_t placed = 0; // How many of them stand for something.
 		std::map<std::array<float, 3>, filament::MaterialInstance *> colours; // One material instance a colour.
+		std::map<std::array<float, 3>, filament::MaterialInstance *> table_colours; // The same, for what the table lights.
 		std::vector<filament::MaterialInstance *> own; // And one for each thing with a light of its own.
 	};
 	Set by_grid, by_one_light;
@@ -116,8 +129,10 @@ struct MeshView::Impl {
 				engine.destroy(e);
 				utils::EntityManager::get().destroy(e);
 			}
-			for (auto &colour : s->colours) {
-				destroy(colour.second);
+			for (auto *colours : {&s->colours, &s->table_colours}) {
+				for (auto &colour : *colours) {
+					destroy(colour.second);
+				}
 			}
 			for (filament::MaterialInstance *&m : s->own) {
 				destroy(m);
@@ -125,11 +140,10 @@ struct MeshView::Impl {
 			destroy(s->view);
 			destroy(s->scene);
 		}
-		destroy(target);
-		destroy(color);
-		destroy(depth);
+		free_target();
 		destroy(ambient);
 		destroy(grid_light);
+		destroy(table.texture);
 		for (Shape &s : shapes) {
 			destroy(s.vertices);
 			destroy(s.indices);
@@ -144,6 +158,7 @@ struct MeshView::Impl {
 		}
 		destroy(grid_material);
 		destroy(probe_material);
+		destroy(table_material);
 		destroy(ambient_material);
 		destroy(renderer);
 		engine.flushAndWait();
@@ -239,6 +254,58 @@ struct MeshView::Impl {
 		m.setParameter("occluderCount", int(count));
 	}
 
+	static std::uint32_t number(utils::Entity e)
+	{
+		return std::uint32_t(utils::EntityManager::getIndex(e));
+	}
+
+	// `lights`: of the things with these entities, one each. Where their numbers do not follow each other the
+	// table has rows that nothing reads: 7.4 MB at the most, for all that there can be.
+	void make_table(const std::vector<utils::Entity> &things, const std::vector<bake::Harmonics> &lights)
+	{
+		if (things.empty()) {
+			return;
+		}
+		std::uint32_t last = 0;
+		table.first = ~0u;
+		for (const utils::Entity e : things) {
+			table.first = std::min(table.first, number(e));
+			last = std::max(last, number(e));
+		}
+		table.rows = (last - table.first) / Table::in_row + 1;
+		constexpr std::uint32_t wide = Table::in_row * Table::texels;
+		std::vector<fm::half4> texels(std::size_t(wide) * table.rows);
+		for (std::size_t i = 0; i < things.size(); ++i) {
+			const std::uint32_t at = number(things[i]) - table.first;
+			fm::half4 *to = &texels[std::size_t(at / Table::in_row) * wide + at % Table::in_row * Table::texels];
+			const bake::Harmonics &l = lights[i];
+			const float left[7]{l[7].x, l[7].y, l[7].z, l[8].x, l[8].y, l[8].z, 0};
+			for (std::size_t k = 0; k < Table::texels; ++k) {
+				to[k] = fm::half4(fm::float4{to_filament(l[k]), left[k]});
+			}
+		}
+		using filament::Texture;
+		table.texture = Texture::Builder().width(wide).height(table.rows).levels(1).sampler(Texture::Sampler::SAMPLER_2D).format(Texture::InternalFormat::RGBA16F).build(engine);
+		table.texture->setImage(engine, 0, hand_over<Texture::PixelBufferDescriptor>(std::move(texels), Texture::Format::RGBA, Texture::Type::HALF));
+		for (auto &colour : by_grid.table_colours) {
+			colour.second->setParameter("lights", table.texture, filament::TextureSampler(filament::TextureSampler::MinFilter::NEAREST, filament::TextureSampler::MagFilter::NEAREST));
+			colour.second->setParameter("firstThing", int(table.first));
+		}
+	}
+
+	// Its table comes with make_table.
+	filament::MaterialInstance *table_colour(vec3 albedo, const std::vector<Mover> &movers)
+	{
+		auto &known = by_grid.table_colours[{albedo.x, albedo.y, albedo.z}];
+		if (!known) {
+			known = table_material->createInstance();
+			known->setParameter("baseColor", to_filament(albedo));
+			known->setParameter("thingsInRow", int(Table::in_row));
+			set_occluders(*known, movers);
+		}
+		return known;
+	}
+
 	filament::MaterialInstance *own_colour(Set &set, vec3 albedo, const bake::Harmonics &light, const std::vector<Mover> &movers)
 	{
 		auto *m = (&set == &by_grid ? probe_material : ambient_material)->createInstance();
@@ -255,14 +322,15 @@ struct MeshView::Impl {
 		return m;
 	}
 
+	// The entity in the grid's scene; none for a shape with no triangles.
 	template <typename Material>
-	void place(const Shape &shape, const fm::mat4f &where, const Material &material)
+	utils::Entity place(const Shape &shape, const fm::mat4f &where, const Material &material)
 	{
 		if (shape.count == 0) {
-			return;
+			return {};
 		}
 		for (Set *set : {&by_grid, &by_one_light}) {
-			const utils::Entity e = utils::EntityManager::get().create();
+			const utils::Entity e = set->things[set->placed++];
 			filament::RenderableManager::Builder(1)
 				.boundingBox(shape.bounds)
 				.geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES, shape.vertices, shape.indices, 0, shape.count)
@@ -270,15 +338,15 @@ struct MeshView::Impl {
 				.castShadows(true)
 				.receiveShadows(true)
 				.build(engine, e);
-			set->things.push_back(e);
 			auto &transforms = engine.getTransformManager();
 			transforms.create(e); // Does nothing where the renderable has made one.
 			transforms.setTransform(transforms.getInstance(e), where);
 			set->scene->addEntity(e);
 		}
+		return by_grid.things[by_grid.placed - 1];
 	}
 
-	void start(const bake::Scene &scene, const std::vector<bake::Probe> &objects, vec3 sun_light, float sky_strength, const std::vector<Mover> &movers, const std::function<std::vector<char>(const char *)> &file)
+	void start(const bake::Scene &scene, const std::vector<bake::Probe> &objects, vec3 sun_light, float sky_strength, const std::vector<Mover> &movers, const std::function<std::vector<char>(const char *)> &file, ObjectLights keep)
 	{
 		const auto material = [&](const char *name) {
 			const std::vector<char> bytes = file(name);
@@ -288,16 +356,13 @@ struct MeshView::Impl {
 			}
 			return m;
 		};
-		renderer = engine.createRenderer();
-		filament::Renderer::ClearOptions clear;
-		clear.clearColor = {0, 0, 0, 0};
-		clear.clear = true;
-		renderer->setClearOptions(clear);
+		make_renderer();
 		camera_entity = utils::EntityManager::get().create();
 		camera = engine.createCamera(camera_entity);
 		camera->setExposure(1.0f); // The lab's units as they are.
 		grid_material = material("grid.filamat");
 		probe_material = material("probe.filamat");
+		table_material = material("table.filamat");
 		ambient_material = material("ambient.filamat");
 		make_grid();
 		sun = utils::EntityManager::get().create();
@@ -312,6 +377,8 @@ struct MeshView::Impl {
 			open_sky[i] = to_filament(open[i] * sky_strength);
 		}
 		for (Set *s : {&by_grid, &by_one_light}) {
+			s->things.resize(scene.placements.size() + movers.size());
+			utils::EntityManager::get().create(s->things.size(), s->things.data());
 			s->scene = engine.createScene();
 			s->view = engine.createView();
 			s->view->setScene(s->scene);
@@ -324,6 +391,8 @@ struct MeshView::Impl {
 		for (const bake::Mesh &mesh : scene.meshes) {
 			shapes.push_back(shape_of(mesh));
 		}
+		std::vector<utils::Entity> in_table;
+		std::vector<bake::Harmonics> table_lights;
 		for (const bake::Placement &p : scene.placements) {
 			if (p.two_sided) {
 				throw std::runtime_error("two-sided placements are not drawn yet");
@@ -338,10 +407,18 @@ struct MeshView::Impl {
 			for (std::size_t k = 0; own && k < 9; ++k) {
 				light[k] = objects[index].sky[k] * sky_strength + objects[index].sun[k] * sun_light;
 			}
-			place(shapes[std::size_t(p.mesh)],
-				fm::mat4f(fm::float4{to_filament(t.x), 0}, fm::float4{to_filament(t.y), 0}, fm::float4{to_filament(t.z), 0}, fm::float4{to_filament(t.origin), 1}), 
-				[&](Set &set) { return own && &set == &by_grid ? own_colour(set, p.albedo, light, movers) : colour(set, p.albedo, movers); });
+			const bool tabled = own && keep == ObjectLights::Table;
+			const utils::Entity e = place(shapes[std::size_t(p.mesh)],
+				fm::mat4f(fm::float4{to_filament(t.x), 0}, fm::float4{to_filament(t.y), 0}, fm::float4{to_filament(t.z), 0}, fm::float4{to_filament(t.origin), 1}),
+				[&](Set &set) {
+					return !own || &set != &by_grid ? colour(set, p.albedo, movers) : tabled ? table_colour(p.albedo, movers) : own_colour(set, p.albedo, light, movers);
+				});
+			if (tabled && e) {
+				in_table.push_back(e);
+				table_lights.push_back(light);
+			}
 		}
+		make_table(in_table, table_lights);
 		if (!movers.empty()) {
 			shapes.push_back(shape_of(ball_mesh(24)));
 			const Shape ball = shapes.back();
@@ -352,14 +429,29 @@ struct MeshView::Impl {
 		engine.flushAndWait();
 	}
 
+	void make_renderer()
+	{
+		destroy(renderer);
+		renderer = engine.createRenderer();
+		filament::Renderer::ClearOptions clear;
+		clear.clearColor = {0, 0, 0, 0};
+		clear.clear = true;
+		renderer->setClearOptions(clear);
+	}
+
+	void free_target()
+	{
+		destroy(target);
+		destroy(color);
+		destroy(depth);
+	}
+
 	void size_target(int w, int h)
 	{
 		if (target && w == width && h == height) {
 			return;
 		}
-		destroy(target);
-		destroy(color);
-		destroy(depth);
+		free_target();
 		using filament::RenderTarget;
 		using filament::Texture;
 		const auto make = [&](Texture::InternalFormat format, Texture::Usage usage) {
@@ -405,11 +497,11 @@ struct MeshView::Impl {
 };
 
 MeshView::MeshView(filament::Engine &engine, const bake::Scene &scene, bake::LightGrid grid, const std::vector<bake::Probe> &objects, vec3 sun, float sky_strength, const std::vector<Mover> &movers,
-	const std::function<std::vector<char>(const char *)> &file)
+	const std::function<std::vector<char>(const char *)> &file, ObjectLights keep)
 	: impl_(std::make_unique<Impl>(engine))
 {
 	impl_->grid = std::move(grid);
-	impl_->start(scene, objects, sun, sky_strength, movers, file);
+	impl_->start(scene, objects, sun, sky_strength, movers, file, keep);
 }
 
 MeshView::~MeshView() = default;
@@ -449,51 +541,73 @@ FrameCost MeshView::time_frames(filament::SwapChain *to, const Eye &eye, const M
 	Impl &p = *impl_;
 	Impl::Set &set = p.set_up(eye, shot);
 	constexpr int warming = 20;
-	std::map<std::uint32_t, std::array<double, 3>> times[2]; // By the frame's number: a frame is told of more than once.
-	for (const int under_way : {1, 3}) {
-		auto &those = times[under_way > 1];
-		std::uint32_t first = 0;
-		for (int i = 0; i < warming + frames; ++i) {
-			if (p.renderer->beginFrame(to)) {
-				p.renderer->render(set.view);
-				p.renderer->endFrame();
-			}
-			if ((i + 1) % under_way == 0 || i + 1 == warming + frames) {
-				p.engine.flushAndWait();
-			}
-			for (const auto &f : p.renderer->getFrameInfoHistory(p.renderer->getMaxFrameHistorySize())) {
-				if (i < warming) {
-					first = std::max(first, f.frameId + 1);
-				} else if (f.frameId >= first && f.gpuFrameDuration > 0 && f.endFrame > f.beginFrame && f.backendEndFrame > f.backendBeginFrame) {
-					those[f.frameId] = {double(f.endFrame - f.beginFrame) / 1e6, double(f.backendEndFrame - f.backendBeginFrame) / 1e6, double(f.gpuFrameDuration) / 1e6};
-				}
+	std::map<std::uint32_t, std::array<double, 2>> times; // By the frame's number: a frame is told of more than once.
+	std::uint32_t first = 0;
+	for (int i = 0; i < warming + frames; ++i) {
+		if (p.renderer->beginFrame(to)) {
+			p.renderer->render(set.view);
+			p.renderer->endFrame();
+		}
+		p.engine.flushAndWait();
+		for (const auto &f : p.renderer->getFrameInfoHistory(p.renderer->getMaxFrameHistorySize())) {
+			if (i < warming) {
+				first = std::max(first, f.frameId + 1);
+			} else if (f.frameId >= first && f.endFrame > f.beginFrame && f.backendEndFrame > f.backendBeginFrame) {
+				times[f.frameId] = {double(f.endFrame - f.beginFrame) / 1e6, double(f.backendEndFrame - f.backendBeginFrame) / 1e6};
 			}
 		}
 	}
-	set.scene->remove(p.sun);
+	// Outside of beginFrame and endFrame nothing waits for the screen.
+	const auto in_a_row = [&](int count) {
+		std::deque<filament::Fence *> under_way; // Those Filament's thread has not come to, three at most, as in a game.
+		const auto from = std::chrono::steady_clock::now();
+		for (int i = 0; i < count; ++i) {
+			p.renderer->renderStandaloneView(set.view);
+			under_way.push_back(p.engine.createFence());
+			p.engine.flush();
+			if (under_way.size() > 3) {
+				filament::Fence::waitAndDestroy(under_way.front());
+				under_way.pop_front();
+			}
+		}
+		p.engine.flushAndWait(); // For the card as well.
+		for (filament::Fence *f : under_way) {
+			p.engine.destroy(f);
+		}
+		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() / count;
+	};
+	in_a_row(warming * 2); // The card's clock goes up by then.
 	FrameCost cost;
-	cost.frames = int(std::min(times[0].size(), times[1].size()));
-	if (cost.frames == 0) {
+	cost.whole = in_a_row(frames * 2);
+	cost.frames = int(times.size());
+	set.scene->remove(p.sun);
+	p.free_target(); // Several views at this size would fill a card's memory. The renderer keeps pictures of its own.
+	p.make_renderer();
+	p.engine.flushAndWait();
+	if (times.empty()) {
 		return cost;
 	}
-	const auto rank = [](const auto &those, std::size_t which, std::size_t of_ten) {
+	const auto median = [&](std::size_t which) {
 		std::vector<double> v;
-		for (const auto &t : those) {
+		for (const auto &t : times) {
 			v.push_back(t.second[which]);
 		}
-		const std::size_t at = v.size() * of_ten / 10;
-		std::nth_element(v.begin(), v.begin() + std::ptrdiff_t(at), v.end());
-		return v[at];
+		const auto middle = v.begin() + std::ptrdiff_t(v.size() / 2);
+		std::nth_element(v.begin(), middle, v.end());
+		return *middle;
 	};
-	// The graphics card's clock runs on while it waits for the driver, as in the first frame after a pause: the frames that
-	// took least are those in which it did not.
-	cost.app = rank(times[0], 0, 5), cost.backend = rank(times[0], 1, 5), cost.gpu = rank(times[1], 2, 1);
+	cost.app = median(0), cost.backend = median(1);
 	return cost;
 }
 
 std::size_t MeshView::materials() const
 {
-	return impl_->by_grid.colours.size() + impl_->by_grid.own.size();
+	return impl_->by_grid.colours.size() + impl_->by_grid.table_colours.size() + impl_->by_grid.own.size();
+}
+
+std::size_t MeshView::table_bytes() const
+{
+	return std::size_t(impl_->table.rows) * Impl::Table::in_row * Impl::Table::texels * 8;
 }
 
 std::size_t MeshView::grid_bytes() const

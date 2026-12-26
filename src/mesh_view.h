@@ -30,6 +30,12 @@ enum class MeshLight {
 	Nothing,  // Only the sun.
 };
 
+// Where placements with a light of their own keep it.
+enum class ObjectLights {
+	Table,     // All in one texture (materials/table.mat): things of one mesh and colour can be drawn in one call.
+	Instances, // Each in a material instance of its own (probe.mat), as what moves: to compare with.
+};
+
 struct MeshShot {
 	MeshLight light = MeshLight::Grid;
 	bool sun = true;
@@ -38,31 +44,33 @@ struct MeshShot {
 	int width = 960, height = 540;
 };
 
-// What a frame costs, in milliseconds: the median of its frames, but for the graphics card. The three run beside each other in a game, so the slowest
-// sets the frame rate.
+// What a frame costs, in milliseconds. The threads and the graphics card run beside each other in a game, so the slowest sets
+// the frame rate.
 struct FrameCost {
-	double app = 0;     // On the thread that calls Filament: what is seen, sorted.
-	double backend = 0; // On Filament's own thread, which talks to the graphics driver.
-	double gpu = 0;     // On the graphics card, by its own clock: the frame a tenth of them are faster than.
-	int frames = 0;     // How many of each kind were timed, the fewer of the two.
+	double app = 0;     // On the thread that calls Filament: what is seen, sorted. The median of the frames.
+	double backend = 0; // On Filament's own thread, which talks to the graphics driver. The median.
+	double whole = 0;   // By the wall clock, a frame of many drawn in a row: about the slowest of the threads and the card.
+	int frames = 0;     // How many the threads were timed in.
 };
 
 class MeshView {
 public:
 	// `file`: the bytes of a material by name ("grid.filamat"). `sun`: its irradiance facing it. Surfaces are drawn flat, as
-	// the baker takes them. `objects`: Baked::objects, for placements with a light of their own; may be empty. Throws when something cannot be made, and for placements that are two-sided: not drawn yet.
+	// the baker takes them. `objects`: Baked::objects, for placements with a light of their own; may be empty. Throws when something cannot be
+	// made, and for placements that are two-sided: not drawn yet.
 	MeshView(filament::Engine &, const bake::Scene &, bake::LightGrid, const std::vector<bake::Probe> &objects, rimgui::rt::vec3 sun, float sky_strength, const std::vector<Mover> &,
-		const std::function<std::vector<char>(const char *)> &file);
+		const std::function<std::vector<char>(const char *)> &file, ObjectLights = ObjectLights::Table);
 	~MeshView();
 	MeshView(const MeshView &) = delete;
 	MeshView &operator=(const MeshView &) = delete;
 
 	Picture take_picture(const Eye &, const MeshShot &);
-	// Draws `frames` frames, after some that do not count: first each finished before the next, for the threads' times; then
-	// several under way at once, for the graphics card's: it slows its clock when it is let wait. Its time is only its own
-	// where that is the longest of the three: make the picture large enough.
+	// Draws `frames` frames, after some that do not count, each finished before the next, for the threads' times; then twice as
+	// many in a row, without waiting for the card in between, for the whole. That is the graphics card's own time where it is well above the
+	// threads': make the picture large enough. (The card's own clock is no use here: it counts waiting for the screen in.)
 	FrameCost time_frames(filament::SwapChain *, const Eye &, const MeshShot &, int frames);
 	std::size_t grid_bytes() const;
+	std::size_t table_bytes() const; // Of the texture with the things' own lights; 0 without one.
 	std::size_t materials() const; // Material instances the grid's picture is drawn with.
 
 private:

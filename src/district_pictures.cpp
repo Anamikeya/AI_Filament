@@ -5,12 +5,15 @@
 // The errors are root mean squares in display values, 0 to 1. The one ambient light is given the level, by channel and for
 // each view, that comes nearest the path-traced picture: no author could set it better. Exit 1 when the grid is further
 // off than --max-error anywhere, or no nearer than the ambient light: over all, on what moves,
-// or in the bounced light alone.
+// or in the bounced light alone; or when the small things look otherwise with their lights in one table, drawn many in a
+// call, than each with a material instance of its own.
 #include "district.h"
 #include "mesh_view.h"
 #include "scene_reference.h"
 
 #include <rimgui/rt/image.h>
+#include <utils/Entity.h>
+#include <utils/EntityManager.h>
 
 #include <algorithm>
 #include <chrono>
@@ -71,6 +74,16 @@ Error error_of(const Picture &a, const Picture &truth, const std::vector<char> &
 		}
 	}
 	return {std::sqrt(squares[0] / double(std::max<std::size_t>(count[0], 1))), std::sqrt(squares[1] / double(std::max<std::size_t>(count[1], 1)))};
+}
+
+// In any channel of any pixel, in display values.
+double largest_difference(const Picture &a, const Picture &b)
+{
+	double most = 0;
+	for (std::size_t i = 0; i < a.rgba.size(); ++i) {
+		most = std::max(most, std::fabs(double(shown(a.rgba[i] * exposure)) - double(shown(b.rgba[i] * exposure))));
+	}
+	return most;
 }
 
 // The ambient light's level by channel whose picture, with the sun's light added, is nearest.
@@ -152,6 +165,17 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 		whole.placements.push_back({int(whole.meshes.size() - 1), {{m.radius, 0, 0}, {0, m.radius, 0}, {0, 0, m.radius}, m.centre}, m.albedo});
 	}
 
+	// So that things get entities that were in use before, as in a game: their identity is then more than their number.
+	std::vector<utils::Entity> used(8192);
+	utils::EntityManager::get().create(used.size(), used.data());
+	utils::EntityManager::get().destroy(used.size(), used.data());
+	utils::EntityManager::get().advanceEpoch(); // Free again from here on, as no engine knows of them.
+	const utils::Entity again = utils::EntityManager::get().create();
+	if (again.getId() == utils::EntityManager::getIndex(again)) {
+		throw std::runtime_error("entities are not used again: the table is not tried with such");
+	}
+	utils::EntityManager::get().destroy(again);
+
 	filament::Engine *engine = filament::Engine::Builder().backend(filament::Engine::Backend::OPENGL).build();
 	if (!engine) {
 		throw std::runtime_error("Filament could not start");
@@ -160,15 +184,19 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 		filament::Engine *engine;
 		~Closing() { filament::Engine::destroy(engine); }
 	} closing{engine};
-	MeshView view(*engine, scene, bake::light_grid(baked.probes, sun, sky_strength), baked.objects, sun, sky_strength, movers, [&](const char *name) {
+	engine->setAutomaticInstancingEnabled(true); // As a game would: the table is there for it.
+	const auto file = [&](const char *name) {
 		std::ifstream in(materials / name, std::ios::binary);
 		return std::vector<char>{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-	});
+	};
+	const bake::LightGrid fitted = bake::light_grid(baked.probes, sun, sky_strength);
+	MeshView view(*engine, scene, fitted, baked.objects, sun, sky_strength, movers, file);
+	MeshView by_instances(*engine, scene, fitted, baked.objects, sun, sky_strength, movers, file, ObjectLights::Instances);
 	std::size_t own = 0;
 	for (const bake::Probe &o : baked.objects) {
 		own += std::size_t(o.valid);
 	}
-	std::printf("the grid's texture: %.2f MB; %zu things with a light of their own; %zu material instances\n", double(view.grid_bytes()) / 1e6, own, view.materials());
+	std::printf("the grid's texture: %.2f MB; %zu things with a light of their own, in a table of %.2f MB; %zu material instances\n", double(view.grid_bytes()) / 1e6, own, double(view.table_bytes()) / 1e6, view.materials());
 
 	const std::pair<const char *, Eye> eyes[]{
 		{"street", {{street, 1.7f, s.side / 2 - 14}, {street, 2.6f, -s.side / 2}, 62}},
@@ -197,6 +225,7 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 		const Picture grid = view.take_picture(eye, shot);
 		shot.sun = false;
 		const Picture grid_bounced = view.take_picture(eye, shot);
+		const double apart = largest_difference(grid_bounced, by_instances.take_picture(eye, shot));
 		shot.light = MeshLight::OneLight;
 		const Picture ambient = view.take_picture(eye, shot);
 		shot.light = MeshLight::Nothing;
@@ -221,6 +250,15 @@ int run(const std::filesystem::path &materials, const std::filesystem::path &out
 		std::printf("  the sun alone (shadow map) %.4f   %.4f\n", e_direct.all, e_direct.movers);
 		std::printf("  bounced light: grid        %.4f   %.4f\n", b_grid.all, b_grid.movers);
 		std::printf("  bounced light: ambient     %.4f   %.4f   its best level %.2f %.2f %.2f\n", b_one.all, b_one.movers, double(bounced_level.x), double(bounced_level.y), double(bounced_level.z));
+		std::printf("  the table against a material instance a thing: at most %.4f apart\n", apart);
+		if (own > 0 && view.materials() + own / 2 > by_instances.materials()) {
+			std::printf("  FAILED: things with the table do not share material instances: they cannot be drawn in one call\n");
+			good = false;
+		}
+		if (!(apart <= 1.0 / 255)) {
+			std::printf("  FAILED: the table gives things another light than their own\n");
+			good = false;
+		}
 		const std::string n = name;
 		save(out / (n + "_reference.png"), truth, eye, scene.sky);
 		save(out / (n + "_grid.png"), grid, eye, scene.sky);
